@@ -90,6 +90,17 @@ target_link_libraries(StompPilot
     PRIVATE pilot_resources juce::juce_audio_utils juce::juce_audio_devices
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
 
+# The standalone app goes to /Applications/Creative Sum (all users) with every build, like the plugins.
+if(COPY_AFTER AND APPLE)
+    add_custom_command(TARGET StompPilot_Standalone POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "/Applications/Creative Sum"
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "/Applications/Creative Sum/Stomp Pilot.app"
+        COMMAND ditto "$<TARGET_BUNDLE_DIR:StompPilot_Standalone>" "/Applications/Creative Sum/Stomp Pilot.app"
+        COMMAND codesign --force --deep -s - "/Applications/Creative Sum/Stomp Pilot.app"
+        COMMAND xattr -cr "/Applications/Creative Sum/Stomp Pilot.app"
+        VERBATIM)
+endif()
+
 # Command-line tool: talks to the pedal without a DAW (hardware checks, backups).
 juce_add_console_app(StompPilotCli PRODUCT_NAME "stomp-pilot")
 target_sources(StompPilotCli PRIVATE ${CORE_SOURCES} src/cli/Main.cpp)

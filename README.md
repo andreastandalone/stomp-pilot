@@ -77,7 +77,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-The build installs the VST3 and AU into `~/Library/Audio/Plug-Ins`. Targets:
+The build installs the VST3 and AU into `~/Library/Audio/Plug-Ins` and the standalone app into
+`/Applications/Creative Sum`. Targets:
 
 - `StompPilot`: the plugin (VST3, AU, Standalone).
 - `StompPilotCli` (`stomp-pilot`): the same pedal code from the terminal: `info`, `scan`, `names`,
