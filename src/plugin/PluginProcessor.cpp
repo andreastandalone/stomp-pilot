@@ -137,9 +137,9 @@ void StompPilotProcessor::timerCallback()
         const int base = 1 + s * 10;
         if (hostDirty[(size_t) base].exchange (false))
             pedal->setSlotOn (s, hostValues[(size_t) base] > 0.5f);
-        const auto* e = pedal->effects().find (st.patch.effectId (s));
+        const auto e = pedal->effects().find (st.patch.effectId (s));
         for (int k = 0; k < numKnobs; ++k)
-            if (hostDirty[(size_t) (base + 1 + k)].exchange (false) && e != nullptr && k < (int) e->knobs.size())
+            if (hostDirty[(size_t) (base + 1 + k)].exchange (false) && e && k < (int) e->knobs.size())
                 pedal->setKnob (s, k, juce::roundToInt (hostValues[(size_t) (base + 1 + k)] * (float) e->knobs[(size_t) k].max));
     }
 }
@@ -179,7 +179,7 @@ void StompPilotProcessor::pushPedalToParameters()
     for (int s = 0; s < numSlots; ++s)
     {
         set (onId (s), st.patch.slotOn (s) ? 1.0f : 0.0f);
-        if (const auto* e = pedal->effects().find (st.patch.effectId (s)))
+        if (const auto e = pedal->effects().find (st.patch.effectId (s)))
             for (int k = 0; k < (int) e->knobs.size() && k < numKnobs; ++k)
                 if (e->knobs[(size_t) k].max > 0)
                     set (knobId (s, k), juce::jlimit (0.0f, 1.0f, (float) st.patch.knob (s, k) / (float) e->knobs[(size_t) k].max));

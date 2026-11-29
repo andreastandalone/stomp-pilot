@@ -4,6 +4,7 @@
 #include "Patch.h"
 #include <juce_core/juce_core.h>
 #include <map>
+#include <shared_mutex>
 #include <optional>
 
 namespace pilot
@@ -51,14 +52,16 @@ class EffectDb
 public:
     // effects_db.json from the community toolkit.
     juce::Result loadCommunityDb (const juce::File& json);
-    void add (const EffectInfo& e) { byId[e.id] = e; }
-    const EffectInfo* find (uint32_t id) const;
-    size_t size() const { return byId.size(); }
+    void add (const EffectInfo& e);
+    // A copy: the pedal's thread adds effects while the interface reads them.
+    std::optional<EffectInfo> find (uint32_t id) const;
+    size_t size() const;
 
     juce::var toVar (const std::vector<uint32_t>& ids) const;
     void addFromVar (const juce::var& v);
 
 private:
+    mutable std::shared_mutex lock;
     std::map<uint32_t, EffectInfo> byId;
 };
 

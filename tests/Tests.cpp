@@ -110,8 +110,8 @@ int main()
         EffectDb db;
         check (db.loadCommunityDb (toolkit.getChildFile ("tools/effects_db.json")).wasOk(), "community effect list loads");
         check (db.size() > 500, "with stock, custom and generated slots (" + std::to_string (db.size()) + ")");
-        const auto* nam20 = db.find (patchEffectId (namFxid (20), 8));
-        check (nam20 != nullptr && nam20->namSlot == 20 && nam20->knobs.size() == 7, "generated NAM slot 20");
+        const auto nam20 = db.find (patchEffectId (namFxid (20), 8));
+        check (nam20 && nam20->namSlot == 20 && nam20->knobs.size() == 7, "generated NAM slot 20");
         check (namSlotOf (namFxid (5)) == 5 && namSlotOf (namFxid (150)) == 150 && cabSlotOf (cabFxid (40)) == 40, "slot <-> effect number");
     }
 

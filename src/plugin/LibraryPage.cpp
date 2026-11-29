@@ -4,9 +4,9 @@ namespace pilot::ui
 {
 namespace
 {
-juce::String kindOf (const EffectInfo* e)
+juce::String kindOf (const std::optional<EffectInfo>& e)
 {
-    if (e == nullptr) return "unknown";
+    if (! e) return "unknown";
     if (e->namSlot) return "NAM";
     if (e->cabSlot) return "Cab IR";
     return e->stock ? "stock" : "custom";
@@ -42,7 +42,7 @@ struct LibraryPage::InstalledModel : juce::ListBoxModel
     {
         if (row < 0 || row >= getNumRows()) return;
         const auto& e = page.last.effects[(size_t) row];
-        const auto* info = page.pedal.effects().find (e.id);
+        const auto info = page.pedal.effects().find (e.id);
         const auto kind = kindOf (info);
         paintRow (g, w, h, selected, info ? info->name : e.file,
                   (info ? info->category : juce::String ("?")) + juce::String (juce::CharPointer_UTF8 ("  \xc2\xb7  ")) + e.file,
@@ -140,7 +140,7 @@ void LibraryPage::loadCommunityIndex()
             c.name = v["name"].toString();
             c.bytes = v["bytes"];
             c.id = patchEffectId ((int) v["fxid"], (int) v["gid"]);
-            const auto* info = pedal.effects().find (c.id);
+            const auto info = pedal.effects().find (c.id);
             c.category = info ? info->category : categoryName (v["gid"]);
             c.credit = info ? info->credit : juce::String();
             if (dist.getChildFile (c.file).existsAsFile())
@@ -228,7 +228,7 @@ void LibraryPage::removeSelected()
     if (row < 0 || row >= (int) last.effects.size())
         return;
     const auto e = last.effects[(size_t) row];
-    const auto* info = pedal.effects().find (e.id);
+    const auto info = pedal.effects().find (e.id);
     const auto shown = info ? info->name : e.file;
     auto options = juce::MessageBoxOptions::makeOptionsOkCancel (
         juce::MessageBoxIconType::QuestionIcon, "Remove " + shown + "?",

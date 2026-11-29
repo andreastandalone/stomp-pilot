@@ -141,11 +141,14 @@ juce::Result EffectDb::loadCommunityDb (const juce::File& json)
             const auto key = g.value["key"].toString();
             const int first = g.value["first"], last = g.value["last"], offset = g.value["fxidOffset"], proto = g.value["proto"];
             const auto label = g.value["label"].toString();
-            const EffectInfo* model = nullptr;
-            for (auto& [id, e] : byId)
-                if ((key == "namSlot" ? e.namSlot : e.cabSlot) == proto)
-                    model = &e;
-            if (model == nullptr)
+            std::optional<EffectInfo> model;
+            {
+                std::shared_lock<std::shared_mutex> readLock (lock);
+                for (auto& [id, e] : byId)
+                    if ((key == "namSlot" ? e.namSlot : e.cabSlot) == proto)
+                        model = e;
+            }
+            if (! model)
                 continue;
             const auto base = *model;
             for (int s = first; s <= last; ++s)
@@ -155,24 +158,39 @@ juce::Result EffectDb::loadCommunityDb (const juce::File& json)
                 e.id = patchEffectId (e.fxid, 8);
                 (key == "namSlot" ? e.namSlot : e.cabSlot) = s;
                 e.name = label.replace ("%d", juce::String (s));
-                if (byId.count (e.id) == 0)
+                if (! find (e.id))
                     add (e);
             }
         }
     return juce::Result::ok();
 }
 
-const EffectInfo* EffectDb::find (uint32_t id) const
+void EffectDb::add (const EffectInfo& e)
 {
+    std::unique_lock<std::shared_mutex> g (lock);
+    byId[e.id] = e;
+}
+
+std::optional<EffectInfo> EffectDb::find (uint32_t id) const
+{
+    std::shared_lock<std::shared_mutex> g (lock);
     auto it = byId.find (id);
-    return it == byId.end() ? nullptr : &it->second;
+    if (it == byId.end())
+        return std::nullopt;
+    return it->second;
+}
+
+size_t EffectDb::size() const
+{
+    std::shared_lock<std::shared_mutex> g (lock);
+    return byId.size();
 }
 
 juce::var EffectDb::toVar (const std::vector<uint32_t>& ids) const
 {
     juce::Array<juce::var> out;
     for (auto id : ids)
-        if (auto* e = find (id))
+        if (auto e = find (id))
         {
             auto* o = new juce::DynamicObject();
             o->setProperty ("id", (juce::int64) e->id);

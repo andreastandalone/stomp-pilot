@@ -334,7 +334,7 @@ void Pedal::setKnob (int slot, int knob, int value)
         std::lock_guard<std::mutex> g (stateLock);
         if (! s.hasPatch || slot < 0 || slot >= numSlots || knob < 0 || knob >= numKnobs)
             return;
-        if (auto* e = db.find (s.patch.effectId (slot)); e != nullptr && knob < (int) e->knobs.size())
+        if (auto e = db.find (s.patch.effectId (slot)); e && knob < (int) e->knobs.size())
             value = juce::jlimit (0, e->knobs[(size_t) knob].max, value);
         if ((int) s.patch.fx[(size_t) slot][(size_t) knob + 2] == value)
             return;
@@ -424,13 +424,13 @@ void Pedal::setSlotOn (int slot, bool on)
 
 void Pedal::setEffect (int slot, uint32_t effectId)
 {
-    const auto* e = db.find (effectId);
+    const auto e = db.find (effectId);
     auto raw = editPatch (stateLock, s, [&] (Patch& p) {
         auto& f = p.fx[(size_t) slot];
         f[1] = effectId;
         f[0] = effectId != 0 ? 1 : 0;
         for (size_t k = 0; k < numKnobs; ++k)
-            f[k + 2] = (e != nullptr && k < e->knobs.size()) ? (uint32_t) e->knobs[k].def : 0;
+            f[k + 2] = (e && k < e->knobs.size()) ? (uint32_t) e->knobs[k].def : 0;
     });
     changed();
     if (raw.empty())
@@ -555,7 +555,7 @@ void Pedal::doScan (bool withHeaders)
 
     // Effects nobody described: read the whole file once for its knob names.
     for (auto& e : found)
-        if (e.id != 0 && db.find (e.id) == nullptr)
+        if (e.id != 0 && ! db.find (e.id))
         {
             setBusy ("Reading " + e.file);
             if (auto info = parseZdl (files.read (e.file)))
@@ -687,7 +687,7 @@ void Pedal::doInstall (const juce::String& fileNameIn, const Bytes& data)
         }
     }
 
-    if (auto info = parseZdl (data); info && db.find (info->id) == nullptr)
+    if (auto info = parseZdl (data); info && ! db.find (info->id))
         db.add (*info);
     {
         std::lock_guard<std::mutex> g (stateLock);
@@ -763,7 +763,7 @@ void Pedal::installConverted (Converter::Kind kind, const juce::File& input, con
             throw PedalError ("Every capture slot is taken. Remove one first.");
 
         const auto c = Converter::convert (kind, input, slot, shortName, toolkitDir, eco);
-        if (auto* proto = db.find (patchEffectId (c.fxid, 8)))
+        if (auto proto = db.find (patchEffectId (c.fxid, 8)))
         {
             auto e = *proto;
             e.name = c.displayName;

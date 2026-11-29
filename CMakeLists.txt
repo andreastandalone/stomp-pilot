@@ -119,3 +119,4 @@ target_compile_definitions(StompPilotSnapshot PRIVATE ${COMMON_DEFINITIONS})
 target_link_libraries(StompPilotSnapshot
     PRIVATE StompPilot pilot_resources juce::juce_audio_utils juce::juce_audio_devices
     PUBLIC juce::juce_recommended_config_flags)
+target_compile_options(StompPilotSnapshot PRIVATE -Wno-macro-redefined)

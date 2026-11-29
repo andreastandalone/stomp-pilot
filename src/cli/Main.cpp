@@ -44,7 +44,7 @@ void printPatch (Pedal& pedal)
     for (int s = 0; s < numSlots; ++s)
     {
         const auto id = st.patch.effectId (s);
-        const auto* e = pedal.effects().find (id);
+        const auto e = pedal.effects().find (id);
         std::cout << "  " << s + 1 << (st.patch.slotOn (s) ? " ON  " : " off ") << (e ? e->name : (id ? "unknown" : "-"))
                   << " (id " << id << ")";
         if (e)
@@ -112,7 +112,7 @@ int main (int argc, char** argv)
         st = pedal.state();
         for (auto& e : st.effects)
         {
-            const auto* info = pedal.effects().find (e.id);
+            const auto info = pedal.effects().find (e.id);
             std::cout << (e.listed ? "  " : "x ") << e.file.paddedRight (' ', 13) << juce::String (e.size).paddedLeft (' ', 6)
                       << "  gid " << e.gid << " fxid " << e.fxid << " v" << e.version << "  " << (info ? info->name : "?")
                       << (info && info->stock ? "" : "  [custom]") << "\n";
@@ -146,6 +146,18 @@ int main (int argc, char** argv)
         const auto at = (size_t) (b - 1) * patchDumpSize;
         if (b >= 1 && at + patchDumpSize <= mb.getSize())
             pedal.writePatch (Bytes ((const uint8_t*) mb.getData() + at, (const uint8_t*) mb.getData() + at + patchDumpSize));
+    }
+    else if (cmd == "compare")
+    {
+        // compare <bank.syx> <1-50>: is the edit buffer the same patch as in the backup?
+        juce::MemoryBlock mb;
+        juce::File (args[1]).loadFileAsData (mb);
+        const auto at = (size_t) (b - 1) * patchDumpSize;
+        const Bytes saved ((const uint8_t*) mb.getData() + at, (const uint8_t*) mb.getData() + at + patchDumpSize);
+        const auto now = pedal.state().raw;
+        std::cout << (decodePatch (saved).fx == decodePatch (now).fx && decodePatch (saved).name == decodePatch (now).name
+                          ? "same patch as the backup" : "DIFFERENT from the backup")
+                  << (saved == now ? " (byte for byte)" : "") << "\n";
     }
     else if (cmd == "get")
         pedal.downloadFile (args[1], juce::File (args[2]));

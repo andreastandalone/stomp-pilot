@@ -8,7 +8,7 @@ std::vector<uint32_t> selectableEffects (const PedalState& st, const EffectDb& d
     if (st.filesKnown)
     {
         for (auto& e : st.effects)
-            if (e.listed && e.id != 0 && db.find (e.id) != nullptr)
+            if (e.listed && e.id != 0 && db.find (e.id).has_value())
                 ids.push_back (e.id);
     }
     return ids;
@@ -20,7 +20,7 @@ juce::String effectName (const EffectDb& db, uint32_t id)
 {
     if (id == 0)
         return "Empty";
-    if (const auto* e = db.find (id))
+    if (const auto e = db.find (id))
         return e->name;
     return "Unknown effect";
 }
@@ -99,11 +99,11 @@ void SlotCard::refresh (const PedalState& st, const std::vector<uint32_t>& c)
     left.setEnabled (st.hasPatch && slot > 0);
     right.setEnabled (st.hasPatch && slot < numSlots - 1);
 
-    const auto* e = pedal.effects().find (id);
+    const auto e = pedal.effects().find (id);
     for (int k = 0; k < numKnobs; ++k)
     {
         auto& knob = *knobs[(size_t) k];
-        const bool used = e != nullptr && k < (int) e->knobs.size();
+        const bool used = e && k < (int) e->knobs.size();
         knob.setVisible (used);
         if (! used)
             continue;
@@ -128,7 +128,7 @@ void SlotCard::chooseEffect()
     std::map<juce::String, juce::PopupMenu> byCategory;
     std::vector<juce::String> order;
     for (size_t i = 0; i < choices.size(); ++i)
-        if (const auto* e = pedal.effects().find (choices[i]))
+        if (const auto e = pedal.effects().find (choices[i]))
         {
             if (byCategory.count (e->category) == 0)
                 order.push_back (e->category);
@@ -261,7 +261,7 @@ void PatchPage::refresh (const PedalState& st)
         for (int s = 0; s < numSlots; ++s)
             if (const auto id = st.patch.effectId (s); id != 0)
             {
-                if (const auto* e = pedal.effects().find (id); e != nullptr && e->cost > 0)
+                if (const auto e = pedal.effects().find (id); e && e->cost > 0)
                     cost += e->cost;
                 else
                     unknown = true;
