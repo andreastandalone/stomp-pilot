@@ -22,12 +22,15 @@ public:
 
 private:
     struct InstalledModel;
+    struct RemovedModel;
     struct CommunityModel;
     struct CommunityEffect { juce::String file, name, category, credit; int bytes = 0; uint32_t id = 0; };
 
     void addFile (const juce::File& f);
     void pickFile (const juce::String& patterns, const juce::String& title);
     void removeSelected();
+    void putBackSelected();
+    juce::String usageText (uint32_t effectId, bool longForm) const;
     void installCommunity();
     void loadCommunityIndex();
     bool backupExists() const;
@@ -36,17 +39,20 @@ private:
     Pedal& pedal;
     PedalState last;
     std::vector<CommunityEffect> community;
+    std::vector<RemovedEffect> removed;
 
     std::unique_ptr<InstalledModel> installedModel;
+    std::unique_ptr<RemovedModel> removedModel;
     std::unique_ptr<CommunityModel> communityModel;
-    juce::ListBox installed, available;
+    juce::ListBox installed, removedList, available;
+    juce::Label usage;
     juce::TextButton removeButton { "Remove from pedal" }, rescan { "Read again" }, backup { "Back up pedal" },
         addZdl { "Effect file (.ZDL)" }, addNam { "NAM capture (.nam)" }, addCab { "Cabinet IR (.wav)" },
-        installButton { "Install on pedal" }, openBackups { "Open backups" };
+        installButton { "Install on pedal" }, openBackups { "Open backups" }, putBackButton { "Put back on pedal" };
     juce::TextEditor shortName;
     juce::ToggleButton eco { "Eco NAM (uses less DSP)" };
     std::unique_ptr<juce::FileChooser> chooser;
     bool dragging = false;
-    juce::Rectangle<int> storageArea, dropArea, installedArea, addArea, communityArea;
+    juce::Rectangle<int> storageArea, dropArea, installedArea, removedArea, addArea, communityArea;
 };
 } // namespace pilot::ui

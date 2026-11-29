@@ -45,7 +45,7 @@ struct LibraryPage::InstalledModel : juce::ListBoxModel
         const auto info = page.pedal.effects().find (e.id);
         const auto kind = kindOf (info);
         paintRow (g, w, h, selected, info ? info->name : e.file,
-                  (info ? info->category : juce::String ("?")) + juce::String (juce::CharPointer_UTF8 ("  \xc2\xb7  ")) + e.file,
+                  (info ? info->category : juce::String ("?")) + juce::String (juce::CharPointer_UTF8 ("  \xc2\xb7  ")) + page.usageText (e.id, false),
                   kind + "  " + juce::String (PedalFiles::blocksFor (e.size)) + " bl.",
                   kind == "stock" ? colours::dim : colours::accent);
     }
@@ -55,6 +55,27 @@ struct LibraryPage::InstalledModel : juce::ListBoxModel
         if (row < 0 || row >= getNumRows()) return {};
         const auto& e = page.last.effects[(size_t) row];
         return e.file + ", " + juce::String (e.size) + " bytes, version " + e.version + (e.listed ? "" : " (not in the effect list)");
+    }
+    LibraryPage& page;
+};
+
+struct LibraryPage::RemovedModel : juce::ListBoxModel
+{
+    explicit RemovedModel (LibraryPage& p) : page (p) {}
+    int getNumRows() override { return (int) page.removed.size(); }
+    void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
+    {
+        if (row < 0 || row >= getNumRows()) return;
+        const auto& r = page.removed[(size_t) row];
+        paintRow (g, w, h, selected, r.name,
+                  r.category + juce::String (juce::CharPointer_UTF8 ("  \xc2\xb7  ")) + page.usageText (r.id, false),
+                  juce::String (r.blocks) + " bl.", colours::dim);
+    }
+    void selectedRowsChanged (int) override { page.refresh (page.last); }
+    juce::String getTooltipForRow (int row) override
+    {
+        if (row < 0 || row >= getNumRows()) return {};
+        return page.removed[(size_t) row].file.getFullPathName();
     }
     LibraryPage& page;
 };
@@ -86,10 +107,12 @@ struct LibraryPage::CommunityModel : juce::ListBoxModel
 LibraryPage::LibraryPage (Pedal& p) : pedal (p)
 {
     installedModel = std::make_unique<InstalledModel> (*this);
+    removedModel = std::make_unique<RemovedModel> (*this);
     communityModel = std::make_unique<CommunityModel> (*this);
     installed.setModel (installedModel.get());
+    removedList.setModel (removedModel.get());
     available.setModel (communityModel.get());
-    for (auto* l : { &installed, &available })
+    for (auto* l : { &installed, &removedList, &available })
     {
         l->setRowHeight (26);
         l->setColour (juce::ListBox::backgroundColourId, colours::panel);
@@ -98,6 +121,12 @@ LibraryPage::LibraryPage (Pedal& p) : pedal (p)
 
     removeButton.setTooltip ("Removes the selected effect from the pedal. A copy goes to the backup folder, so you can put it back.");
     removeButton.onClick = [this] { removeSelected(); };
+    putBackButton.setTooltip ("Installs the selected effect again, in the place it had in the pedal's effect list.");
+    putBackButton.onClick = [this] { putBackSelected(); };
+    usage.setFont (textFont (12.0f));
+    usage.setColour (juce::Label::textColourId, colours::label);
+    usage.setJustificationType (juce::Justification::centredLeft);
+    usage.setMinimumHorizontalScale (1.0f);
     rescan.setTooltip ("Reads the list of effects on the pedal again.");
     rescan.onClick = [this] { pedal.scanEffects(); };
     backup.setTooltip ("Copies every file and all 50 patches from the pedal to your computer. Do this before installing or removing effects.");
@@ -116,7 +145,7 @@ LibraryPage::LibraryPage (Pedal& p) : pedal (p)
     shortName.setTextToShowWhenEmpty ("name on the pedal", colours::dim);
     shortName.setInputRestrictions (8, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_");
     eco.setTooltip ("Builds the NAM capture with the lighter engine: a bit less detail, more room for other effects.");
-    for (auto* c : std::initializer_list<juce::Component*> { &removeButton, &rescan, &backup, &openBackups, &addZdl, &addNam, &addCab,
+    for (auto* c : std::initializer_list<juce::Component*> { &removeButton, &putBackButton, &usage, &rescan, &backup, &openBackups, &addZdl, &addNam, &addCab,
                                                               &installButton, &shortName, &eco })
         addAndMakeVisible (c);
     loadCommunityIndex();
@@ -125,6 +154,7 @@ LibraryPage::LibraryPage (Pedal& p) : pedal (p)
 LibraryPage::~LibraryPage()
 {
     installed.setModel (nullptr);
+    removedList.setModel (nullptr);
     available.setModel (nullptr);
 }
 
@@ -152,18 +182,35 @@ void LibraryPage::loadCommunityIndex()
 
 void LibraryPage::refresh (const PedalState& st)
 {
-    const bool listChanged = st.effects.size() != last.effects.size() || st.filesKnown != last.filesKnown;
+    bool listChanged = st.effects.size() != last.effects.size() || st.filesKnown != last.filesKnown;
+    for (size_t i = 0; ! listChanged && i < st.effects.size(); ++i)
+        listChanged = ! st.effects[i].file.equalsIgnoreCase (last.effects[i].file);
     last = st;
     if (listChanged)
     {
+        const auto keep = removedList.getSelectedRow() >= 0 && removedList.getSelectedRow() < (int) removed.size()
+                              ? removed[(size_t) removedList.getSelectedRow()].file : juce::File();
+        removed = pedal.removedEffects (st);
+        removedList.setVisible (! removed.empty()); // the panel shows a hint instead
         installed.updateContent();
+        removedList.updateContent();
         available.updateContent();
+        removedList.deselectAllRows();
+        for (size_t i = 0; i < removed.size(); ++i)
+            if (removed[i].file == keep)
+                removedList.selectRow ((int) i, true, true);
     }
     installed.repaint();
+    removedList.repaint();
     available.repaint();
     const bool idle = st.connected && st.busy.isEmpty();
     const int row = installed.getSelectedRow();
-    removeButton.setEnabled (idle && row >= 0 && row < (int) st.effects.size() && st.effects[(size_t) row].listed);
+    const bool hasRow = row >= 0 && row < (int) st.effects.size();
+    removeButton.setEnabled (idle && hasRow && st.effects[(size_t) row].listed);
+    usage.setText (hasRow ? usageText (st.effects[(size_t) row].id, true) : juce::String ("Select an effect to see which patches use it."),
+                   juce::dontSendNotification);
+    const int rrow = removedList.getSelectedRow();
+    putBackButton.setEnabled (idle && st.filesKnown && rrow >= 0 && rrow < (int) removed.size());
     installButton.setEnabled (idle && available.getSelectedRow() >= 0);
     for (auto* b : { &rescan, &backup, &addZdl, &addNam, &addCab })
         b->setEnabled (idle);
@@ -222,6 +269,30 @@ void LibraryPage::addFile (const juce::File& f)
         withBackupCheck ([this, f, name] { pedal.installConverted (Converter::Kind::cab, f, name, false); });
 }
 
+juce::String LibraryPage::usageText (uint32_t effectId, bool longForm) const
+{
+    const auto patches = last.patchesUsing (effectId);
+    if (! last.patchEffectsKnown() && patches.empty())
+        return longForm ? "Patch use not known yet: Read all names on the Patch page reads it." : "patches: ?";
+    if (patches.empty())
+        return longForm ? "Not used in any patch." : "in no patch";
+    if (! longForm)
+        return "in " + juce::String ((int) patches.size()) + (patches.size() == 1 ? " patch" : " patches");
+    juce::StringArray names;
+    for (auto p : patches)
+        names.add (juce::String (p + 1) + " " + last.names[(size_t) p].trim());
+    return "Used in " + names.joinIntoString (", ");
+}
+
+void LibraryPage::putBackSelected()
+{
+    const int row = removedList.getSelectedRow();
+    if (row < 0 || row >= (int) removed.size())
+        return;
+    const auto r = removed[(size_t) row];
+    withBackupCheck ([this, f = r.file] { pedal.putBack (f); });
+}
+
 void LibraryPage::removeSelected()
 {
     const int row = installed.getSelectedRow();
@@ -232,8 +303,13 @@ void LibraryPage::removeSelected()
     const auto shown = info ? info->name : e.file;
     auto options = juce::MessageBoxOptions::makeOptionsOkCancel (
         juce::MessageBoxIconType::QuestionIcon, "Remove " + shown + "?",
-        "Patches that use " + shown + " will show an empty slot. A copy of " + e.file
-            + " is kept in the backup folder (Removed effects), so you can install it again later.",
+        [&] {
+            const auto patches = last.patchesUsing (e.id);
+            juce::String usedBy = patches.empty() ? juce::String()
+                                                  : usageText (e.id, true) + ".\n\nThose patches will show an empty slot until you put it back; "
+                                                                             "don't save them in the meantime, or the empty slot stays.\n\n";
+            return usedBy + "A copy of " + e.file + " stays on this computer: it appears under Removed, where Put back installs it again.";
+        }(),
         "Remove", "Cancel", this);
     juce::AlertWindow::showAsync (options, [this, file = e.file] (int r) {
         if (r == 1)
@@ -294,6 +370,13 @@ void LibraryPage::paint (juce::Graphics& g)
     }
 
     drawPanel (g, installedArea.toFloat(), "On the pedal (" + juce::String ((int) last.effects.size()) + ")");
+    drawPanel (g, removedArea.toFloat(), "Removed, kept on this computer (" + juce::String ((int) removed.size()) + ")");
+    if (removed.empty() && last.filesKnown)
+    {
+        g.setColour (colours::dim);
+        g.setFont (textFont (12.5f));
+        g.drawText ("Effects you remove appear here, ready to put back.", removedList.getBounds().withTrimmedBottom (-38), juce::Justification::centred);
+    }
     drawPanel (g, addArea.toFloat(), "Add to the pedal");
     drawPanel (g, communityArea.toFloat(), "Community effects (MIT)");
 
@@ -332,13 +415,25 @@ void LibraryPage::resized()
         rescan.setBounds (b.removeFromRight (110));
     }
     r.removeFromTop (12);
-    installedArea = r.removeFromLeft (r.getWidth() / 2 - 6);
+    auto left = r.removeFromLeft (r.getWidth() / 2 - 6);
     r.removeFromLeft (12);
+    removedArea = left.removeFromBottom (left.getHeight() * 36 / 100);
+    left.removeFromBottom (12);
+    installedArea = left;
     {
         auto in = installedArea.reduced (10).withTrimmedTop (24);
-        removeButton.setBounds (in.removeFromBottom (30).removeFromRight (170));
+        auto bottom = in.removeFromBottom (30);
+        removeButton.setBounds (bottom.removeFromRight (170));
+        bottom.removeFromRight (10);
+        usage.setBounds (bottom);
         in.removeFromBottom (8);
         installed.setBounds (in);
+    }
+    {
+        auto in = removedArea.reduced (10).withTrimmedTop (24);
+        putBackButton.setBounds (in.removeFromBottom (30).removeFromRight (170));
+        in.removeFromBottom (8);
+        removedList.setBounds (in);
     }
     addArea = r.removeFromTop (196);
     {

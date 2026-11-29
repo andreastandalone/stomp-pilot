@@ -29,7 +29,11 @@ A Creative Sum Labs project. Not affiliated with or endorsed by Zoom.
   bundled from [ZoomMultistompZDL](https://github.com/themanro/ZoomMultistompZDL) install with one click.
 - **NAM captures** (`.nam`, A2 Lite, 44.1 or 48 kHz) and **cabinet IRs** (`.wav`): converted and
   installed in one step.
-- Remove effects you don't use to make room (a copy is kept so you can put them back).
+- Each effect shows how many patches use it (select it to see which), so you know what is safe
+  to remove when you need room for NAM captures.
+- Remove effects you don't use to make room. They stay on your computer under **Removed**, with
+  the effects of your full backups, and **Put back** installs them again in their old place in
+  the pedal's effect list. Patches that used them work again.
 - Full backup of the pedal: every file and all 50 patches.
 
 After installing or removing effects, switch the pedal off and on: it reads its effect list only
@@ -77,7 +81,7 @@ The build installs the VST3 and AU into `~/Library/Audio/Plug-Ins`. Targets:
 
 - `StompPilot`: the plugin (VST3, AU, Standalone).
 - `StompPilotCli` (`stomp-pilot`): the same pedal code from the terminal: `info`, `scan`, `names`,
-  `backup`, `select`, `knob`, `on`, `effect`, `install`, `remove`, `nam`, `cab`, `convert`, `get`.
+  `backup`, `select`, `knob`, `on`, `effect`, `install`, `remove`, `removed`, `putback`, `nam`, `cab`, `convert`, `get`.
 - `StompPilotTests`: tests that need no pedal (codecs, effect files, effect list, conversion).
 - `StompPilotSnapshot`: renders the editor to a PNG; `selftest=1` runs automation and project
   recall against a connected pedal and leaves its patch as it was.

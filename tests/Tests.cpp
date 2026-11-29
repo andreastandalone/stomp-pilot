@@ -139,6 +139,13 @@ int main()
         const auto recs = PedalFiles::records (added);
         check (added.size() == list.size() && recs.size() == 5 && recs[4].name == "NAM1TEST.ZDL", "record added at the end of its group");
         check (PedalFiles::listWithout (added, "NAM1TEST.ZDL") == list, "and removed again");
+        const auto between = PedalFiles::records (PedalFiles::listWith (list, 8, "PUTBACK.ZDL", "AAA.ZDL"));
+        check (between.size() == 5 && between[3].name == "PUTBACK.ZDL" && between[3].gid == 8 && between[4].name == "BBB.ZDL",
+               "put back after a named record of its group");
+        const auto first = PedalFiles::records (PedalFiles::listWith (list, 8, "PUTBACK.ZDL", "<first>"));
+        check (first.size() == 5 && first[2].name == "PUTBACK.ZDL" && first[3].name == "AAA.ZDL", "put back first in its group");
+        const auto unknown = PedalFiles::records (PedalFiles::listWith (list, 6, "PUTBACK.ZDL", "NOPE.ZDL"));
+        check (unknown.size() == 5 && unknown[2].name == "PUTBACK.ZDL" && unknown[2].gid == 6, "an unknown record falls back to the end of the group");
     }
 
     std::cout << "Conversion (Node.js)\n";

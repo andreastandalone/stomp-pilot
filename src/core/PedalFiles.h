@@ -40,10 +40,12 @@ public:
 
     // FLST_SEQ.ZDT: sections '>>>' 00 <group> + 8 x 00, 13-byte records (name padded to 12, then
     // 00), closed by '<<<' 00. The record order is the order the pedal lists effects in.
-    struct Record { size_t at; juce::String name; };
+    struct Record { size_t at; juce::String name; int gid; };
     static std::vector<Record> records (const Bytes& list);
     static bool listHas (const Bytes& list, const juce::String& name);
-    static Bytes listWith (const Bytes& list, int gid, const juce::String& name);
+    // Adds `name` to group `gid`: right after the record `after` when that is in the group,
+    // first in the group when `after` is "<first>", otherwise at the end of the group.
+    static Bytes listWith (const Bytes& list, int gid, const juce::String& name, const juce::String& after = {});
     static Bytes listWithout (const Bytes& list, const juce::String& name);
 
     // Storage: 700 blocks of 4090 data bytes and 200 file slots on firmware 2.10.

@@ -210,7 +210,10 @@ bool Pedal::readPatch()
     s.patch = decodePatch (*dump);
     s.hasPatch = true;
     if (s.program >= 0 && s.program < numPatches)
+    {
         s.names[(size_t) s.program] = s.patch.name;
+        notePatch (s.program, s.patch);
+    }
     changed();
     return true;
 }
@@ -311,9 +314,10 @@ void Pedal::readAllNames()
             editEnable();
             if (auto d = link.ask (PedalLink::command ({ 0x29 }), isPatchDump, 1500))
             {
-                const auto name = decodePatch (*d).name;
+                const auto p = decodePatch (*d);
                 std::lock_guard<std::mutex> g (stateLock);
-                s.names[(size_t) i] = name;
+                s.names[(size_t) i] = p.name;
+                notePatch (i, p);
             }
         }
         link.send ({ 0xc0, (uint8_t) juce::jmax (0, original) });
@@ -324,7 +328,7 @@ void Pedal::readAllNames()
         }
         readPatch();
         saveCaches();
-        report ("Read the names of all 50 patches.");
+        report ("Read all 50 patches: names and the effects they use.");
     });
 }
 
@@ -482,6 +486,7 @@ void Pedal::store()
             if (! s.hasPatch || program < 0)
                 return;
             s.names[(size_t) program] = s.patch.name;
+            notePatch (program, s.patch);
         }
         editEnable();
         link.sendCommand ({ 0x32, 0x01, 0x00, 0x00, (uint8_t) program, 0, 0, 0, 0, 0 });
@@ -623,7 +628,7 @@ void Pedal::installEffect (const juce::String& fileName, const Bytes& data)
     post ("Installing " + fileName, [this, fileName, data] { doInstall (fileName, data); });
 }
 
-void Pedal::doInstall (const juce::String& fileNameIn, const Bytes& data)
+void Pedal::doInstall (const juce::String& fileNameIn, const Bytes& data, const juce::String& after)
 {
     const auto header = readZdlHeader (data);
     if (! header)
@@ -674,7 +679,7 @@ void Pedal::doInstall (const juce::String& fileNameIn, const Bytes& data)
         auto list = keepList();
         if (PedalFiles::listHas (list, name))
             throw PedalError ("The effect list already names " + name.toStdString() + " although the file is missing. Nothing was changed.");
-        const auto updated = PedalFiles::listWith (list, header->gid, name);
+        const auto updated = PedalFiles::listWith (list, header->gid, name, after);
         files.write (name, data, [&] (size_t done) { setBusy ("Writing " + name, (float) done / (float) data.size()); });
         try
         {
@@ -810,8 +815,10 @@ void Pedal::backupAll()
             if (! d)
                 throw PedalError ("Patch " + std::to_string (i + 1) + " did not come back; the file backup is complete.");
             bank.write (d->data(), d->size());
+            const auto p = decodePatch (*d);
             std::lock_guard<std::mutex> g (stateLock);
-            s.names[(size_t) i] = decodePatch (*d).name;
+            s.names[(size_t) i] = p.name;
+            notePatch (i, p);
         }
         dir.getChildFile ("Patches.syx").replaceWithData (bank.getData(), bank.getDataSize());
         link.send ({ 0xc0, (uint8_t) juce::jmax (0, original) });
@@ -823,6 +830,158 @@ void Pedal::backupAll()
 }
 
 //==============================================================================
+bool PedalState::patchEffectsKnown() const
+{
+    for (auto& ids : patchEffects)
+        if (ids.empty())
+            return false;
+    return true;
+}
+
+std::vector<int> PedalState::patchesUsing (uint32_t effectId) const
+{
+    std::vector<int> out;
+    for (int i = 0; i < numPatches; ++i)
+        for (auto id : patchEffects[(size_t) i])
+            if (id == effectId)
+            {
+                out.push_back (i);
+                break;
+            }
+    return out;
+}
+
+void Pedal::notePatch (int program, const Patch& p)
+{
+    if (program < 0 || program >= numPatches)
+        return;
+    auto& ids = s.patchEffects[(size_t) program];
+    ids.clear();
+    for (int sl = 0; sl < numSlots; ++sl)
+        ids.push_back (p.effectId (sl));
+}
+
+std::vector<RemovedEffect> Pedal::removedEffects (const PedalState& st) const
+{
+    std::vector<RemovedEffect> out;
+    if (! st.filesKnown)
+        return out;
+    std::set<juce::String> seen;
+    for (auto& e : st.effects)
+        seen.insert (e.file.toUpperCase());
+
+    // Copies made by Remove first, then the full backups, newest first.
+    std::vector<juce::File> dirs { backupDir().getChildFile ("Removed effects") };
+    auto backups = backupDir().findChildFiles (juce::File::findDirectories, false);
+    std::sort (backups.begin(), backups.end(), [] (auto& a, auto& b) { return a.getFileName() > b.getFileName(); });
+    for (auto& d : backups)
+        if (d.getChildFile ("Files").isDirectory())
+            dirs.push_back (d.getChildFile ("Files"));
+
+    for (auto& dir : dirs)
+    {
+        auto found = dir.findChildFiles (juce::File::findFiles, false, "*.ZDL;*.zdl");
+        std::sort (found.begin(), found.end());
+        for (auto& f : found)
+        {
+            const auto key = f.getFileName().toUpperCase();
+            if (seen.count (key) > 0)
+                continue;
+            juce::MemoryBlock mb;
+            if (! f.loadFileAsData (mb))
+                continue;
+            const Bytes data ((const uint8_t*) mb.getData(), (const uint8_t*) mb.getData() + mb.getSize());
+            const auto header = readZdlHeader (data);
+            if (! header)
+                continue;
+            seen.insert (key);
+            RemovedEffect r;
+            r.file = f;
+            r.id = header->id();
+            r.blocks = PedalFiles::blocksFor ((uint32_t) data.size());
+            if (auto info = db.find (r.id))
+            {
+                r.name = info->name;
+                r.category = info->category;
+            }
+            else if (auto parsed = parseZdl (data))
+            {
+                r.name = parsed->name;
+                r.category = parsed->category;
+            }
+            else
+            {
+                r.name = f.getFileNameWithoutExtension();
+                r.category = categoryName (header->gid);
+            }
+            out.push_back (r);
+        }
+    }
+    std::sort (out.begin(), out.end(), [] (auto& a, auto& b) {
+        return a.category != b.category ? a.category < b.category : a.name.compareIgnoreCase (b.name) < 0;
+    });
+    return out;
+}
+
+juce::String Pedal::formerNeighbour (const juce::String& fileName, int gid, const Bytes& list) const
+{
+    // Older copies of the effect list: the ones saved before each change, then the full backups.
+    juce::Array<juce::File> refs = backupDir().getChildFile ("Effect lists").findChildFiles (juce::File::findFiles, false, "*FLST_SEQ.ZDT");
+    for (auto& d : backupDir().findChildFiles (juce::File::findDirectories, false))
+        if (d.getChildFile ("Files").getChildFile (PedalFiles::effectList).existsAsFile())
+            refs.add (d.getChildFile ("Files").getChildFile (PedalFiles::effectList));
+    std::sort (refs.begin(), refs.end(), [] (auto& a, auto& b) {
+        auto stamp = [] (const juce::File& f) { return f.getParentDirectory().getFileName() == "Files" ? f.getParentDirectory().getParentDirectory().getFileName() : f.getFileName(); };
+        return stamp (a) > stamp (b);
+    });
+
+    std::set<juce::String> present;
+    for (auto& r : PedalFiles::records (list))
+        if (r.gid == gid)
+            present.insert (r.name.toUpperCase());
+
+    for (auto& f : refs)
+    {
+        juce::MemoryBlock mb;
+        if (! f.loadFileAsData (mb))
+            continue;
+        const Bytes old ((const uint8_t*) mb.getData(), (const uint8_t*) mb.getData() + mb.getSize());
+        const auto recs = PedalFiles::records (old);
+        for (size_t i = 0; i < recs.size(); ++i)
+            if (recs[i].gid == gid && recs[i].name.equalsIgnoreCase (fileName))
+            {
+                // The closest effect before it that is still on the pedal; none: it was first.
+                for (size_t j = i; j-- > 0;)
+                    if (recs[j].gid == gid && present.count (recs[j].name.toUpperCase()) > 0)
+                        return recs[j].name;
+                return "<first>";
+            }
+    }
+    return {};
+}
+
+void Pedal::putBack (const juce::File& zdl)
+{
+    juce::MemoryBlock mb;
+    if (! zdl.loadFileAsData (mb))
+    {
+        report ("Could not read " + zdl.getFullPathName(), true);
+        return;
+    }
+    const Bytes data ((const uint8_t*) mb.getData(), (const uint8_t*) mb.getData() + mb.getSize());
+    const auto name = zdl.getFileName().toUpperCase();
+    post ("Putting back " + name, [this, name, data] {
+        const auto header = readZdlHeader (data);
+        if (! header)
+            throw PedalError (name.toStdString() + " is not an effect file.");
+        const auto list = files.read (PedalFiles::effectList);
+        const auto after = list.size() == PedalFiles::effectListSize ? formerNeighbour (name, header->gid, list) : juce::String();
+        doInstall (name, data, after);
+        report (name + " is back on the pedal" + (after.isNotEmpty() ? juce::String (" in its old place") : juce::String())
+                + ". Switch the pedal off and on.");
+    });
+}
+
 void Pedal::loadCaches()
 {
     const auto v = juce::JSON::parse (dataDir.getChildFile ("cache.json"));
@@ -839,6 +998,33 @@ void Pedal::loadCaches()
     if (auto* names = v["names"].getArray())
         for (int i = 0; i < juce::jmin (numPatches, names->size()); ++i)
             s.names[(size_t) i] = (*names)[i].toString();
+    if (auto* uses = v["patchEffects"].getArray())
+    {
+        for (int i = 0; i < juce::jmin (numPatches, uses->size()); ++i)
+            if (auto* a = (*uses)[i].getArray())
+                for (auto& id : *a)
+                    s.patchEffects[(size_t) i].push_back ((uint32_t) (juce::int64) id);
+    }
+    else
+    {
+        // First run with this version: take the patches from the newest full backup.
+        auto dirs = backupDir().findChildFiles (juce::File::findDirectories, false);
+        std::sort (dirs.begin(), dirs.end(), [] (auto& a, auto& b) { return a.getFileName() > b.getFileName(); });
+        for (auto& d : dirs)
+        {
+            juce::MemoryBlock mb;
+            if (! d.getChildFile ("Patches.syx").loadFileAsData (mb) || mb.getSize() != numPatches * patchDumpSize)
+                continue;
+            const auto* b = (const uint8_t*) mb.getData();
+            for (size_t i = 0; i < (size_t) numPatches; ++i)
+            {
+                const Bytes dump (b + i * patchDumpSize, b + (i + 1) * patchDumpSize);
+                if (isPatchDump (dump))
+                    notePatch ((int) i, decodePatch (dump));
+            }
+            break;
+        }
+    }
 }
 
 void Pedal::saveCaches()
@@ -864,6 +1050,18 @@ void Pedal::saveCaches()
             names.add (n);
     }
     root->setProperty ("names", names);
+    juce::Array<juce::var> uses;
+    {
+        std::lock_guard<std::mutex> usesLock (stateLock);
+        for (auto& patchIds : s.patchEffects)
+        {
+            juce::Array<juce::var> a;
+            for (auto id : patchIds)
+                a.add ((juce::int64) id);
+            uses.add (a);
+        }
+    }
+    root->setProperty ("patchEffects", uses);
     dataDir.getChildFile ("cache.json").replaceWithText (juce::JSON::toString (juce::var (root)));
 }
 } // namespace pilot

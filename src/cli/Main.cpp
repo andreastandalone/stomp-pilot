@@ -67,7 +67,7 @@ int main (int argc, char** argv)
         args.add (argv[i]);
     if (args.isEmpty())
     {
-        std::cout << "usage: stomp-pilot info|scan|names|backup|select|knob|on|effect|install|remove|nam|cab|convert ...\n";
+        std::cout << "usage: stomp-pilot info|scan|names|backup|select|knob|on|effect|install|remove|removed|putback|nam|cab|convert ...\n";
         return 1;
     }
 
@@ -165,6 +165,20 @@ int main (int argc, char** argv)
         pedal.installEffectFile (juce::File (args[1]));
     else if (cmd == "remove")
         pedal.removeEffect (args[1]);
+    else if (cmd == "putback")
+    {
+        for (auto& r : pedal.removedEffects (pedal.state()))
+            if (r.file.getFileName().equalsIgnoreCase (args[1]))
+            {
+                pedal.putBack (r.file);
+                break;
+            }
+    }
+    else if (cmd == "removed")
+    {
+        for (auto& r : pedal.removedEffects (pedal.state()))
+            std::cout << r.file.getFileName() << "  " << r.name << " (" << r.category << ")  " << r.file.getFullPathName() << "\n";
+    }
     else if (cmd == "nam" || cmd == "cab")
         pedal.installConverted (cmd == "nam" ? Converter::Kind::nam : Converter::Kind::cab, juce::File (args[1]),
                                 args[2].isNotEmpty() ? args[2] : Converter::shortNameFrom (args[1]), false);

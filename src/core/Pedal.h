@@ -36,12 +36,26 @@ struct PedalState
     Patch patch;
     Bytes raw;             // the dump `patch` was decoded from (plus our edits)
     std::array<juce::String, numPatches> names;
+    // The effects each patch uses (all six slots), as last read; empty when not read yet.
+    std::array<std::vector<uint32_t>, numPatches> patchEffects;
+    bool patchEffectsKnown() const;
+    std::vector<int> patchesUsing (uint32_t effectId) const; // 0..49
 
     bool filesKnown = false;
     std::vector<InstalledEffect> effects;  // effect files on the pedal, in effect-list order first
     int usedBlocks = 0, fileCount = 0;
     std::optional<uint32_t> freeBytes;
     bool restartNeeded = false; // effects were installed or removed: power-cycle the pedal
+};
+
+// An effect file kept on this computer (removed with the plugin, or in a full backup) that is
+// not on the pedal now.
+struct RemovedEffect
+{
+    juce::File file;
+    juce::String name, category;
+    uint32_t id = 0;
+    int blocks = 0;
 };
 
 // The pedal as the plugin sees it. Public methods are called on the message thread; the pedal
@@ -87,6 +101,11 @@ public:
     void installEffect (const juce::String& fileName, const Bytes& data);
     void installConverted (Converter::Kind kind, const juce::File& input, const juce::String& shortName, bool eco);
     void removeEffect (const juce::String& fileName);
+    // Effect files kept on this computer that are not on the pedal (call on the message thread,
+    // with the current state: it reads the backup folder).
+    std::vector<RemovedEffect> removedEffects (const PedalState& st) const;
+    // Installs a kept effect again, at the place it had in the pedal's effect list.
+    void putBack (const juce::File& zdl);
     void downloadFile (const juce::String& fileName, const juce::File& dest);
 
     bool isBusy() const;
@@ -110,7 +129,9 @@ private:
     void sendBuffer (const Bytes& raw);
     void applyKnobEdits();
     void doScan (bool withHeaders);
-    void doInstall (const juce::String& fileName, const Bytes& data);
+    void doInstall (const juce::String& fileName, const Bytes& data, const juce::String& after = {});
+    juce::String formerNeighbour (const juce::String& fileName, int gid, const Bytes& list) const;
+    void notePatch (int program, const Patch& p); // call with stateLock held
     void doRemove (const juce::String& fileName);
     Bytes keepList();
     std::vector<uint32_t> idsInUse();

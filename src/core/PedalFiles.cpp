@@ -164,13 +164,14 @@ std::vector<PedalFiles::Record> PedalFiles::records (const Bytes& list)
     for (size_t at = 0; at + 13 <= list.size();)
     {
         if (! isOpen (at)) { ++at; continue; }
+        const int gid = at + 4 < list.size() ? list[at + 4] : 0;
         size_t r = at + 13;
         for (; r + 13 <= list.size() && ! isClose (r); r += 13)
         {
             juce::String name;
             for (size_t i = 0; i < 12 && list[r + i] != 0; ++i)
                 name << juce::String::charToString ((juce::juce_wchar) list[r + i]);
-            out.push_back ({ r, name });
+            out.push_back ({ r, name, gid });
         }
         at = r + 13;
     }
@@ -185,7 +186,7 @@ bool PedalFiles::listHas (const Bytes& list, const juce::String& name)
     return false;
 }
 
-Bytes PedalFiles::listWith (const Bytes& list, int gid, const juce::String& name)
+Bytes PedalFiles::listWith (const Bytes& list, int gid, const juce::String& name, const juce::String& after)
 {
     for (size_t at = 0; at + 4 < list.size(); ++at)
     {
@@ -197,6 +198,12 @@ Bytes PedalFiles::listWith (const Bytes& list, int gid, const juce::String& name
                 for (size_t i = list.size() - 13; i < list.size(); ++i)
                     if (list[i] != 0)
                         throw PedalError ("The pedal's effect list is full.");
+                if (after == "<first>")
+                    end = at + 13;
+                else if (after.isNotEmpty())
+                    for (auto& r : records (list))
+                        if (r.gid == gid && r.at > at && r.at < end && r.name.equalsIgnoreCase (after))
+                            end = r.at + 13;
                 Bytes out (list.begin(), list.begin() + (long) end);
                 for (int i = 0; i < 13; ++i)
                     out.push_back (i < name.length() ? (uint8_t) name[i] : 0);
