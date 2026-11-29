@@ -1,0 +1,869 @@
+#include "Pedal.h"
+
+namespace pilot
+{
+namespace
+{
+constexpr int liveSlots = 3; // the pedal takes live knob edits (0x31) only on slots 1-3
+constexpr int bounceMs = 20;
+
+bool isProgramChange (const Bytes& m) { return m.size() == 2 && (m[0] & 0xf0) == 0xc0; }
+
+juce::String timestamp() { return juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H.%M.%S"); }
+
+bool validEffectFileName (const juce::String& n)
+{
+    if (! n.endsWithIgnoreCase (".ZDL"))
+        return false;
+    const auto base = n.dropLastCharacters (4);
+    return base.isNotEmpty() && base.length() <= 8 && base.containsOnly ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+}
+} // namespace
+
+Pedal::Pedal (juce::File data, juce::File toolkit)
+    : juce::Thread ("Stomp Pilot pedal"), dataDir (std::move (data)), toolkitDir (std::move (toolkit))
+{
+    dataDir.createDirectory();
+    db.loadCommunityDb (toolkitDir.getChildFile ("tools/effects_db.json"));
+    loadCaches();
+    link.onUnsolicited = [this] (const Bytes& m) { onMidi (m); };
+    startThread();
+}
+
+Pedal::~Pedal()
+{
+    signalThreadShouldExit();
+    wake.signal();
+    stopThread (4000);
+    if (link.isOpen())
+        link.sendCommand ({ 0x51 });
+    link.close();
+    cancelPendingUpdate();
+}
+
+PedalState Pedal::state() const
+{
+    std::lock_guard<std::mutex> g (stateLock);
+    return s;
+}
+
+bool Pedal::isBusy() const
+{
+    std::lock_guard<std::mutex> g (stateLock);
+    return s.busy.isNotEmpty();
+}
+
+void Pedal::post (const juce::String& label, Job job)
+{
+    {
+        std::lock_guard<std::mutex> g (jobLock);
+        jobs.emplace_back (label, std::move (job));
+    }
+    wake.signal();
+}
+
+void Pedal::run()
+{
+    while (! threadShouldExit())
+    {
+        std::pair<juce::String, Job> next;
+        {
+            std::lock_guard<std::mutex> g (jobLock);
+            if (! jobs.empty())
+            {
+                next = std::move (jobs.front());
+                jobs.pop_front();
+                running = true;
+            }
+        }
+        if (! next.second)
+        {
+            wake.wait (500);
+            continue;
+        }
+        if (next.first.isNotEmpty())
+            setBusy (next.first);
+        try
+        {
+            next.second();
+        }
+        catch (const std::exception& e)
+        {
+            report (e.what(), true);
+        }
+        if (next.first.isNotEmpty())
+            setBusy ({});
+        running = false;
+    }
+}
+
+bool Pedal::isIdle()
+{
+    std::lock_guard<std::mutex> g (jobLock);
+    return jobs.empty() && ! running;
+}
+
+void Pedal::handleAsyncUpdate()
+{
+    listeners.call ([] (Listener& l) { l.pedalChanged(); });
+}
+
+void Pedal::setBusy (const juce::String& label, float progress)
+{
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        s.busy = label;
+        s.progress = progress;
+    }
+    changed();
+}
+
+void Pedal::report (const juce::String& text, bool error)
+{
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        s.message = text;
+        s.messageIsError = error;
+    }
+    changed();
+}
+
+//==============================================================================
+void Pedal::connect()
+{
+    post ("Connecting", [this] { doConnect(); });
+}
+
+void Pedal::disconnect()
+{
+    post ({}, [this] {
+        if (link.isOpen())
+            link.sendCommand ({ 0x51 });
+        link.close();
+        std::lock_guard<std::mutex> g (stateLock);
+        s.connected = false;
+        s.hasPatch = false;
+        changed();
+    });
+}
+
+void Pedal::doConnect()
+{
+    if (link.isOpen())
+        return;
+    if (auto err = link.open(); err.isNotEmpty())
+    {
+        report (err, true);
+        return;
+    }
+    const auto id = link.ask ({ 0xf0, 0x7e, 0x00, 0x06, 0x01, 0xf7 },
+                              [] (const Bytes& m) { return m.size() >= 14 && m[0] == 0xf0 && m[1] == 0x7e && m[4] == 0x02; }, 1500);
+    if (! id || (*id)[5] != 0x52 || (*id)[6] != PedalLink::deviceId)
+    {
+        link.close();
+        report (id ? "This pedal is not an MS-70CDR." : "The pedal did not answer. Unplug it and plug it back in.", true);
+        return;
+    }
+    juce::String fw;
+    for (size_t i = 10; i + 1 < id->size(); ++i)
+        fw << juce::String::charToString ((juce::juce_wchar) (*id)[i]);
+
+    editEnable();
+    const auto pc = link.ask (PedalLink::command ({ 0x33 }), isProgramChange, 1000);
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        s.connected = true;
+        s.portName = link.portName();
+        s.firmware = fw;
+        s.program = pc ? (*pc)[1] : 0;
+    }
+    report ("Connected, firmware " + fw + (fw == "2.10" ? "" : " (tested only on 2.10)"));
+    readPatch();
+    doScan (true);
+}
+
+void Pedal::editEnable()
+{
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    if (now - lastEnable > 1000)
+    {
+        link.sendCommand ({ 0x50 });
+        lastEnable = now;
+        juce::Thread::sleep (10);
+    }
+}
+
+bool Pedal::readPatch()
+{
+    lastEnable = 0;
+    editEnable();
+    const auto dump = link.ask (PedalLink::command ({ 0x29 }), isPatchDump, 1500);
+    if (! dump)
+    {
+        report ("The pedal did not send its patch.", true);
+        return false;
+    }
+    // In editor mode the pedal plays default knob values until it is sent the patch again.
+    link.send (*dump);
+    std::lock_guard<std::mutex> g (stateLock);
+    s.raw = *dump;
+    s.patch = decodePatch (*dump);
+    s.hasPatch = true;
+    if (s.program >= 0 && s.program < numPatches)
+        s.names[(size_t) s.program] = s.patch.name;
+    changed();
+    return true;
+}
+
+void Pedal::sendBuffer (const Bytes& raw)
+{
+    editEnable();
+    link.send (raw);
+}
+
+void Pedal::onMidi (const Bytes& m)
+{
+    if (isProgramChange (m))
+    {
+        {
+            std::lock_guard<std::mutex> g (stateLock);
+            if (s.program == m[1])
+                return;
+            s.program = m[1];
+        }
+        changed();
+        post ({}, [this] { readPatch(); });
+        return;
+    }
+    if (! PedalLink::isFromPedal (m))
+        return;
+    if (m.size() == 10 && m[4] == 0x31 && m[5] < numSlots && m[6] <= 10)
+    {
+        // A knob or switch turned on the pedal itself.
+        std::lock_guard<std::mutex> g (stateLock);
+        s.patch.fx[m[5]][m[6]] = (uint32_t) (m[7] | (m[8] << 7));
+        if (s.hasPatch)
+            s.raw = encodePatch (s.patch, s.raw);
+        changed();
+        return;
+    }
+    if (isPatchDump (m))
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        s.raw = m;
+        s.patch = decodePatch (m);
+        s.hasPatch = true;
+        changed();
+    }
+}
+
+//==============================================================================
+void Pedal::selectProgram (int program)
+{
+    program = juce::jlimit (0, numPatches - 1, program);
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        if (! s.connected)
+            return;
+        s.program = program;
+        s.hasPatch = false;
+    }
+    changed();
+    {
+        std::lock_guard<std::mutex> g (editLock);
+        pendingProgram = program;
+        pendingKnobs.clear();
+    }
+    post ({}, [this] {
+        int p;
+        {
+            std::lock_guard<std::mutex> g (editLock);
+            p = pendingProgram;
+            pendingProgram = -1;
+        }
+        if (p < 0)
+            return; // a later selection already ran
+        link.send ({ (uint8_t) 0xc0, (uint8_t) p });
+        juce::Thread::sleep (40);
+        readPatch();
+    });
+}
+
+void Pedal::reloadPatch()
+{
+    post ("Reading the patch", [this] { readPatch(); });
+}
+
+void Pedal::readAllNames()
+{
+    post ("Reading all patches", [this] {
+        int original;
+        {
+            std::lock_guard<std::mutex> g (stateLock);
+            original = s.program;
+        }
+        for (int i = 0; i < numPatches && ! threadShouldExit(); ++i)
+        {
+            setBusy ("Reading all patches", (float) i / numPatches);
+            link.send ({ 0xc0, (uint8_t) i });
+            juce::Thread::sleep (60);
+            lastEnable = 0;
+            editEnable();
+            if (auto d = link.ask (PedalLink::command ({ 0x29 }), isPatchDump, 1500))
+            {
+                const auto name = decodePatch (*d).name;
+                std::lock_guard<std::mutex> g (stateLock);
+                s.names[(size_t) i] = name;
+            }
+        }
+        link.send ({ 0xc0, (uint8_t) juce::jmax (0, original) });
+        juce::Thread::sleep (60);
+        {
+            std::lock_guard<std::mutex> g (stateLock);
+            s.program = juce::jmax (0, original);
+        }
+        readPatch();
+        saveCaches();
+        report ("Read the names of all 50 patches.");
+    });
+}
+
+void Pedal::setKnob (int slot, int knob, int value)
+{
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        if (! s.hasPatch || slot < 0 || slot >= numSlots || knob < 0 || knob >= numKnobs)
+            return;
+        if (auto* e = db.find (s.patch.effectId (slot)); e != nullptr && knob < (int) e->knobs.size())
+            value = juce::jlimit (0, e->knobs[(size_t) knob].max, value);
+        if ((int) s.patch.fx[(size_t) slot][(size_t) knob + 2] == value)
+            return;
+        s.patch.fx[(size_t) slot][(size_t) knob + 2] = (uint32_t) value;
+    }
+    changed();
+    {
+        std::lock_guard<std::mutex> g (editLock);
+        pendingKnobs[{ slot, knob }] = value;
+    }
+    if (! knobJobQueued.exchange (true))
+        post ({}, [this] { applyKnobEdits(); });
+}
+
+void Pedal::applyKnobEdits()
+{
+    knobJobQueued = false;
+    std::map<std::pair<int, int>, int> edits;
+    {
+        std::lock_guard<std::mutex> g (editLock);
+        edits.swap (pendingKnobs);
+    }
+    if (edits.empty())
+        return;
+
+    std::set<int> bounce;
+    for (auto& [key, value] : edits)
+    {
+        if (key.first < liveSlots)
+        {
+            editEnable();
+            link.sendCommand ({ 0x31, (uint8_t) key.first, (uint8_t) (key.second + 2), (uint8_t) (value & 0x7f), (uint8_t) ((value >> 7) & 0x7f) });
+        }
+        else
+            bounce.insert (key.first);
+    }
+    if (bounce.empty())
+        return;
+
+    // Slots 4-6 ignore live edits: write the patch with those slots off, then on again, which
+    // makes the pedal re-read their knobs. Only they drop out, for about 20 ms.
+    Bytes off, on;
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        if (! s.hasPatch)
+            return;
+        auto p = s.patch;
+        on = encodePatch (p, s.raw);
+        for (int sl : bounce)
+            p.fx[(size_t) sl][0] = 0;
+        off = encodePatch (p, s.raw);
+        s.raw = on;
+    }
+    bool anyOn = false;
+    for (int sl : bounce)
+        anyOn = anyOn || state().patch.slotOn (sl);
+    if (anyOn)
+    {
+        sendBuffer (off);
+        juce::Thread::sleep (bounceMs);
+    }
+    sendBuffer (on);
+    juce::Thread::sleep (30); // pace: a drag would otherwise flood the pedal with full patches
+}
+
+namespace
+{
+template <typename Fn>
+Bytes editPatch (std::mutex& lock, PedalState& s, Fn&& fn)
+{
+    std::lock_guard<std::mutex> g (lock);
+    if (! s.hasPatch)
+        return {};
+    fn (s.patch);
+    s.raw = encodePatch (s.patch, s.raw);
+    return s.raw;
+}
+} // namespace
+
+void Pedal::setSlotOn (int slot, bool on)
+{
+    auto raw = editPatch (stateLock, s, [&] (Patch& p) { p.fx[(size_t) slot][0] = on ? 1 : 0; });
+    changed();
+    if (! raw.empty())
+        post ({}, [this, raw] { sendBuffer (raw); });
+}
+
+void Pedal::setEffect (int slot, uint32_t effectId)
+{
+    const auto* e = db.find (effectId);
+    auto raw = editPatch (stateLock, s, [&] (Patch& p) {
+        auto& f = p.fx[(size_t) slot];
+        f[1] = effectId;
+        f[0] = effectId != 0 ? 1 : 0;
+        for (size_t k = 0; k < numKnobs; ++k)
+            f[k + 2] = (e != nullptr && k < e->knobs.size()) ? (uint32_t) e->knobs[k].def : 0;
+    });
+    changed();
+    if (raw.empty())
+        return;
+    post ("Changing the effect", [this, raw, effectId, slot] {
+        sendBuffer (raw);
+        juce::Thread::sleep (60);
+        sendBuffer (raw);
+        juce::Thread::sleep (120);
+        if (readPatch() && state().patch.effectId (slot) != effectId)
+            report ("The pedal did not take that effect (not installed, or the patch is over the DSP limit).", true);
+    });
+}
+
+void Pedal::moveSlot (int from, int to)
+{
+    if (from == to || from < 0 || to < 0 || from >= numSlots || to >= numSlots)
+        return;
+    auto raw = editPatch (stateLock, s, [&] (Patch& p) { std::swap (p.fx[(size_t) from], p.fx[(size_t) to]); });
+    changed();
+    if (! raw.empty())
+        post ("Moving the effect", [this, raw] {
+            sendBuffer (raw);
+            juce::Thread::sleep (60);
+            sendBuffer (raw);
+            juce::Thread::sleep (120);
+            readPatch();
+        });
+}
+
+void Pedal::rename (const juce::String& name)
+{
+    juce::String clean;
+    for (auto c : name)
+        clean << juce::String::charToString (c >= 0x20 && c <= 0x7e ? c : '_');
+    auto raw = editPatch (stateLock, s, [&] (Patch& p) { p.name = clean.substring (0, 10).toStdString(); });
+    changed();
+    if (! raw.empty())
+        post ({}, [this, raw] { sendBuffer (raw); });
+}
+
+void Pedal::store()
+{
+    post ("Saving the patch", [this] {
+        int program;
+        {
+            std::lock_guard<std::mutex> g (stateLock);
+            program = s.program;
+            if (! s.hasPatch || program < 0)
+                return;
+            s.names[(size_t) program] = s.patch.name;
+        }
+        editEnable();
+        link.sendCommand ({ 0x32, 0x01, 0x00, 0x00, (uint8_t) program, 0, 0, 0, 0, 0 });
+        juce::Thread::sleep (300);
+        saveCaches();
+        report ("Saved in patch " + juce::String (program + 1) + ".");
+    });
+}
+
+void Pedal::writePatch (const Bytes& raw)
+{
+    if (! isPatchDump (raw))
+        return;
+    auto copy = raw;
+    copy[3] = PedalLink::deviceId;
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        if (! s.connected)
+            return;
+        s.raw = copy;
+        s.patch = decodePatch (copy);
+        s.hasPatch = true;
+    }
+    changed();
+    post ("Restoring the patch", [this, copy] {
+        sendBuffer (copy);
+        juce::Thread::sleep (60);
+        sendBuffer (copy);
+    });
+}
+
+//==============================================================================
+void Pedal::scanEffects()
+{
+    post ("Reading the effects on the pedal", [this] { doScan (true); });
+}
+
+void Pedal::doScan (bool withHeaders)
+{
+    auto list = files.list();
+    const auto freeB = files.freeBytes();
+
+    std::vector<InstalledEffect> found;
+    int used = 0;
+    size_t done = 0;
+    for (auto& f : list)
+    {
+        used += PedalFiles::blocksFor (f.size);
+        if (! f.name.endsWithIgnoreCase (".ZDL") || ! withHeaders)
+            continue;
+        const auto key = f.name.toUpperCase() + ":" + juce::String (f.size);
+        if (headerCache.count (key) == 0)
+        {
+            setBusy ("Reading the effects on the pedal", (float) done / (float) list.size());
+            if (auto h = readZdlHeader (files.read (f.name, 1)))
+                headerCache[key] = *h;
+        }
+        ++done;
+        InstalledEffect e;
+        e.file = f.name;
+        e.size = f.size;
+        if (auto it = headerCache.find (key); it != headerCache.end())
+        {
+            e.gid = it->second.gid;
+            e.fxid = it->second.fxid;
+            e.version = it->second.version;
+            e.id = it->second.id();
+        }
+        found.push_back (e);
+    }
+
+    // Effects nobody described: read the whole file once for its knob names.
+    for (auto& e : found)
+        if (e.id != 0 && db.find (e.id) == nullptr)
+        {
+            setBusy ("Reading " + e.file);
+            if (auto info = parseZdl (files.read (e.file)))
+                db.add (*info);
+        }
+
+    const auto flst = files.read (PedalFiles::effectList);
+    std::vector<InstalledEffect> ordered;
+    for (auto& r : PedalFiles::records (flst))
+        for (auto& e : found)
+            if (e.file.equalsIgnoreCase (r.name) && ! e.listed)
+            {
+                e.listed = true;
+                ordered.push_back (e);
+            }
+    for (auto& e : found)
+        if (! e.listed)
+            ordered.push_back (e);
+
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        s.effects = ordered;
+        s.usedBlocks = used;
+        s.fileCount = (int) list.size();
+        s.freeBytes = freeB;
+        s.filesKnown = true;
+    }
+    saveCaches();
+    changed();
+}
+
+std::vector<uint32_t> Pedal::idsInUse()
+{
+    std::vector<uint32_t> ids;
+    for (auto& e : state().effects)
+        ids.push_back (e.id);
+    return ids;
+}
+
+Bytes Pedal::keepList()
+{
+    const auto list = files.read (PedalFiles::effectList);
+    if (list.size() != PedalFiles::effectListSize)
+        throw PedalError ("Could not read the pedal's effect list; nothing was changed.");
+    // Every change starts from a saved copy of the list.
+    const auto dir = backupDir().getChildFile ("Effect lists");
+    dir.createDirectory();
+    dir.getChildFile (timestamp() + " FLST_SEQ.ZDT").replaceWithData (list.data(), list.size());
+    return list;
+}
+
+void Pedal::installEffectFile (const juce::File& zdl)
+{
+    juce::MemoryBlock mb;
+    if (! zdl.loadFileAsData (mb))
+    {
+        report ("Could not read " + zdl.getFileName(), true);
+        return;
+    }
+    installEffect (zdl.getFileName(), Bytes ((const uint8_t*) mb.getData(), (const uint8_t*) mb.getData() + mb.getSize()));
+}
+
+void Pedal::installEffect (const juce::String& fileName, const Bytes& data)
+{
+    post ("Installing " + fileName, [this, fileName, data] { doInstall (fileName, data); });
+}
+
+void Pedal::doInstall (const juce::String& fileNameIn, const Bytes& data)
+{
+    const auto header = readZdlHeader (data);
+    if (! header)
+        throw PedalError (fileNameIn.toStdString() + " is not an effect file.");
+    const auto name = fileNameIn.toUpperCase();
+    if (! validEffectFileName (name))
+        throw PedalError (fileNameIn.toStdString() + ": the pedal needs a name of at most 8 letters, digits, '-' or '_', plus .ZDL.");
+    if (data.size() > 32 * 1024)
+        throw PedalError (fileNameIn.toStdString() + " is larger than 32 KB; files that big freeze the pedal at boot.");
+
+    if (! state().filesKnown)
+        doScan (true);
+    const auto st = state();
+
+    const InstalledEffect* existing = nullptr;
+    for (auto& e : st.effects)
+        if (e.file.equalsIgnoreCase (name))
+            existing = &e;
+
+    const int need = PedalFiles::blocksFor ((uint32_t) data.size()) - (existing ? PedalFiles::blocksFor (existing->size) : 0);
+    if (! existing && st.fileCount + 1 > PedalFiles::maxFiles)
+        throw PedalError ("The pedal has no free file slot. Remove an effect first.");
+    if (st.usedBlocks + need > PedalFiles::totalBlocks - PedalFiles::spareBlocks)
+        throw PedalError ("Not enough room on the pedal for " + name.toStdString() + " (" + std::to_string (PedalFiles::blocksFor ((uint32_t) data.size()))
+                          + " blocks needed, " + std::to_string (PedalFiles::totalBlocks - PedalFiles::spareBlocks - st.usedBlocks)
+                          + " free). Remove an effect you don't use first.");
+
+    if (existing)
+    {
+        if (existing->gid != header->gid || existing->fxid != header->fxid)
+            throw PedalError ("The pedal's " + existing->file.toStdString() + " is a different effect; not replacing it.");
+        const auto current = files.read (existing->file);
+        if (current == data)
+        {
+            report (existing->file + " is already on the pedal.");
+            return;
+        }
+        const auto dir = backupDir().getChildFile ("Replaced effects");
+        dir.createDirectory();
+        dir.getChildFile (timestamp() + " " + existing->file).replaceWithData (current.data(), current.size());
+        files.write (existing->file, data, [&] (size_t done) { setBusy ("Writing " + name, (float) done / (float) data.size()); });
+    }
+    else
+    {
+        for (auto& e : st.effects)
+            if (e.gid == header->gid && e.fxid == header->fxid)
+                throw PedalError (e.file.toStdString() + " on the pedal already uses this effect's ID; not installing.");
+        auto list = keepList();
+        if (PedalFiles::listHas (list, name))
+            throw PedalError ("The effect list already names " + name.toStdString() + " although the file is missing. Nothing was changed.");
+        const auto updated = PedalFiles::listWith (list, header->gid, name);
+        files.write (name, data, [&] (size_t done) { setBusy ("Writing " + name, (float) done / (float) data.size()); });
+        try
+        {
+            files.write (PedalFiles::effectList, updated);
+        }
+        catch (const PedalError& e)
+        {
+            files.write (PedalFiles::effectList, list);
+            throw PedalError (std::string (e.what()) + " The original effect list was written back.");
+        }
+    }
+
+    if (auto info = parseZdl (data); info && db.find (info->id) == nullptr)
+        db.add (*info);
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        s.restartNeeded = true;
+    }
+    doScan (true);
+    report (name + " installed and checked. Switch the pedal off and on to use it.");
+}
+
+void Pedal::removeEffect (const juce::String& fileName)
+{
+    post ("Removing " + fileName, [this, fileName] { doRemove (fileName); });
+}
+
+void Pedal::doRemove (const juce::String& fileName)
+{
+    if (! state().filesKnown)
+        doScan (true);
+    const auto st = state();
+    const InstalledEffect* f = nullptr;
+    for (auto& e : st.effects)
+        if (e.file.equalsIgnoreCase (fileName))
+            f = &e;
+    if (f == nullptr)
+        throw PedalError (fileName.toStdString() + " is not on the pedal.");
+    if (! f->listed)
+        throw PedalError (fileName.toStdString() + " is not in the pedal's effect list (the pedal may need it itself); not removed.");
+
+    auto list = keepList();
+    const auto updated = PedalFiles::listWithout (list, f->file);
+    if (PedalFiles::records (updated).empty())
+        throw PedalError ("That would leave the pedal with no effects at all.");
+
+    // Keep the file, so it can go back on later.
+    const auto content = files.read (f->file);
+    const auto dir = backupDir().getChildFile ("Removed effects");
+    dir.createDirectory();
+    dir.getChildFile (f->file).replaceWithData (content.data(), content.size());
+
+    files.write (PedalFiles::effectList, updated);
+    files.remove (f->file);
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        s.restartNeeded = true;
+    }
+    doScan (true);
+    report (f->file + " removed (a copy is in Backups/Removed effects). Switch the pedal off and on.");
+}
+
+void Pedal::downloadFile (const juce::String& fileName, const juce::File& dest)
+{
+    post ("Reading " + fileName, [this, fileName, dest] {
+        const auto data = files.read (fileName);
+        dest.replaceWithData (data.data(), data.size());
+        report ("Saved " + fileName + " (" + juce::String ((int) data.size()) + " bytes).");
+    });
+}
+
+void Pedal::installConverted (Converter::Kind kind, const juce::File& input, const juce::String& shortName, bool eco)
+{
+    post (kind == Converter::Kind::nam ? "Converting the NAM capture" : "Fitting the cabinet IR", [=, this] {
+        if (! state().filesKnown)
+            doScan (true);
+        std::set<int> used;
+        for (auto& e : state().effects)
+            if (e.gid == 8)
+                used.insert (e.fxid);
+        int slot = 0;
+        for (int sl = 1; sl <= 216 && slot == 0; ++sl)
+            if (used.count (kind == Converter::Kind::nam ? namFxid (sl) : cabFxid (sl)) == 0)
+                slot = sl;
+        if (slot == 0)
+            throw PedalError ("Every capture slot is taken. Remove one first.");
+
+        const auto c = Converter::convert (kind, input, slot, shortName, toolkitDir, eco);
+        if (auto* proto = db.find (patchEffectId (c.fxid, 8)))
+        {
+            auto e = *proto;
+            e.name = c.displayName;
+            db.add (e);
+        }
+        setBusy ("Installing " + c.fileName);
+        doInstall (c.fileName, c.data);
+        saveCaches();
+    });
+}
+
+void Pedal::backupAll()
+{
+    post ("Backing up the pedal", [this] {
+        const auto dir = backupDir().getChildFile (timestamp());
+        dir.getChildFile ("Files").createDirectory();
+        auto list = files.list();
+        size_t total = 0, done = 0;
+        for (auto& f : list)
+            total += f.size;
+        for (auto& f : list)
+        {
+            const auto data = files.read (f.name, 256, [&] (size_t n) { setBusy ("Backing up " + f.name, (float) (done + n) / (float) total); });
+            if (data.size() != f.size)
+                throw PedalError ("Reading " + f.name.toStdString() + " gave " + std::to_string (data.size()) + " bytes instead of " + std::to_string (f.size) + ".");
+            dir.getChildFile ("Files").getChildFile (f.name).replaceWithData (data.data(), data.size());
+            done += f.size;
+        }
+        // The 50 patches too: this cycles through every patch on the pedal.
+        int original;
+        {
+            std::lock_guard<std::mutex> g (stateLock);
+            original = s.program;
+        }
+        juce::MemoryOutputStream bank;
+        for (int i = 0; i < numPatches; ++i)
+        {
+            setBusy ("Backing up the patches", (float) i / numPatches);
+            link.send ({ 0xc0, (uint8_t) i });
+            juce::Thread::sleep (60);
+            lastEnable = 0;
+            editEnable();
+            const auto d = link.ask (PedalLink::command ({ 0x29 }), isPatchDump, 1500);
+            if (! d)
+                throw PedalError ("Patch " + std::to_string (i + 1) + " did not come back; the file backup is complete.");
+            bank.write (d->data(), d->size());
+            std::lock_guard<std::mutex> g (stateLock);
+            s.names[(size_t) i] = decodePatch (*d).name;
+        }
+        dir.getChildFile ("Patches.syx").replaceWithData (bank.getData(), bank.getDataSize());
+        link.send ({ 0xc0, (uint8_t) juce::jmax (0, original) });
+        juce::Thread::sleep (60);
+        readPatch();
+        saveCaches();
+        report ("Backup saved: " + juce::String (list.size()) + " files and 50 patches in " + dir.getFullPathName());
+    });
+}
+
+//==============================================================================
+void Pedal::loadCaches()
+{
+    const auto v = juce::JSON::parse (dataDir.getChildFile ("cache.json"));
+    if (auto* h = v["headers"].getDynamicObject())
+        for (auto& p : h->getProperties())
+        {
+            ZdlHeader z;
+            z.gid = p.value["gid"];
+            z.fxid = p.value["fxid"];
+            z.version = p.value["version"].toString();
+            headerCache[p.name.toString()] = z;
+        }
+    db.addFromVar (v["effects"]);
+    if (auto* names = v["names"].getArray())
+        for (int i = 0; i < juce::jmin (numPatches, names->size()); ++i)
+            s.names[(size_t) i] = (*names)[i].toString();
+}
+
+void Pedal::saveCaches()
+{
+    auto* root = new juce::DynamicObject();
+    auto* h = new juce::DynamicObject();
+    std::vector<uint32_t> ids;
+    for (auto& [key, z] : headerCache)
+    {
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("gid", z.gid);
+        o->setProperty ("fxid", z.fxid);
+        o->setProperty ("version", z.version);
+        h->setProperty (key, o);
+        ids.push_back (z.id());
+    }
+    root->setProperty ("headers", h);
+    root->setProperty ("effects", db.toVar (ids));
+    juce::Array<juce::var> names;
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        for (auto& n : s.names)
+            names.add (n);
+    }
+    root->setProperty ("names", names);
+    dataDir.getChildFile ("cache.json").replaceWithText (juce::JSON::toString (juce::var (root)));
+}
+} // namespace pilot
