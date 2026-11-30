@@ -103,11 +103,13 @@ public:
     void installEffect (const juce::String& fileName, const Bytes& data);
     void installConverted (Converter::Kind kind, const juce::File& input, const juce::String& shortName, bool eco);
     void removeEffect (const juce::String& fileName);
+    void removeEffects (const juce::StringArray& fileNames); // one change of the effect list for all
     // Effect files kept on this computer that are not on the pedal (call on the message thread,
     // with the current state: it reads the backup folder).
     std::vector<RemovedEffect> removedEffects (const PedalState& st) const;
     // Installs a kept effect again, at the place it had in the pedal's effect list.
     void putBack (const juce::File& zdl);
+    void putBack (const juce::Array<juce::File>& zdls);
     void downloadFile (const juce::String& fileName, const juce::File& dest);
 
     // Puts a newly installed effect in the first empty slot of the current patch (-1: none free).
@@ -140,7 +142,7 @@ private:
     void doInstall (const juce::String& fileName, const Bytes& data, const juce::String& after = {});
     juce::String formerNeighbour (const juce::String& fileName, int gid, const Bytes& list) const;
     void notePatch (int program, const Patch& p); // call with stateLock held
-    void doRemove (const juce::String& fileName);
+    void doRemove (const juce::StringArray& fileNames);
     Bytes keepList();
     std::vector<uint32_t> idsInUse();
     void loadCaches();

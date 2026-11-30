@@ -164,7 +164,11 @@ int main (int argc, char** argv)
     else if (cmd == "install")
         pedal.installEffectFile (juce::File (args[1]));
     else if (cmd == "remove")
-        pedal.removeEffect (args[1]);
+    {
+        auto names = args;
+        names.remove (0);
+        pedal.removeEffects (names);
+    }
     else if (cmd == "putback")
     {
         for (auto& r : pedal.removedEffects (pedal.state()))

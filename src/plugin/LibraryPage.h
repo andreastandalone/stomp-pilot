@@ -30,6 +30,8 @@ private:
     void pickFile (const juce::String& patterns, const juce::String& title);
     void removeSelected();
     void putBackSelected();
+    std::vector<InstalledEffect> selectedInstalled() const;
+    std::vector<RemovedEffect> selectedRemoved() const;
     juce::String usageText (uint32_t effectId, bool longForm) const;
     void installCommunity();
     void loadCommunityIndex();

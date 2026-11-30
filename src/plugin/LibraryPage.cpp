@@ -112,6 +112,9 @@ LibraryPage::LibraryPage (Pedal& p) : pedal (p)
     installed.setModel (installedModel.get());
     removedList.setModel (removedModel.get());
     available.setModel (communityModel.get());
+    // Cmd-click and Shift-click select several, to remove or put back many at once.
+    installed.setMultipleSelectionEnabled (true);
+    removedList.setMultipleSelectionEnabled (true);
     for (auto* l : { &installed, &removedList, &available })
     {
         l->setRowHeight (26);
@@ -119,9 +122,10 @@ LibraryPage::LibraryPage (Pedal& p) : pedal (p)
         addAndMakeVisible (*l);
     }
 
-    removeButton.setTooltip ("Removes the selected effect from the pedal. A copy goes to the backup folder, so you can put it back.");
+    removeButton.setTooltip ("Removes the selected effects from the pedal (Cmd-click or Shift-click to select several). "
+                             "They stay on this computer, under Removed, so you can put them back.");
     removeButton.onClick = [this] { removeSelected(); };
-    putBackButton.setTooltip ("Installs the selected effect again, in the place it had in the pedal's effect list.");
+    putBackButton.setTooltip ("Installs the selected effects again, each in the place it had in the pedal's effect list.");
     putBackButton.onClick = [this] { putBackSelected(); };
     usage.setFont (textFont (12.0f));
     usage.setColour (juce::Label::textColourId, colours::label);
@@ -188,29 +192,40 @@ void LibraryPage::refresh (const PedalState& st)
     last = st;
     if (listChanged)
     {
-        const auto keep = removedList.getSelectedRow() >= 0 && removedList.getSelectedRow() < (int) removed.size()
-                              ? removed[(size_t) removedList.getSelectedRow()].file : juce::File();
         removed = pedal.removedEffects (st);
         removedList.setVisible (! removed.empty()); // the panel shows a hint instead
         installed.updateContent();
         removedList.updateContent();
         available.updateContent();
         removedList.deselectAllRows();
-        for (size_t i = 0; i < removed.size(); ++i)
-            if (removed[i].file == keep)
-                removedList.selectRow ((int) i, true, true);
+        installed.deselectAllRows();
     }
     installed.repaint();
     removedList.repaint();
     available.repaint();
     const bool idle = st.connected && st.busy.isEmpty();
-    const int row = installed.getSelectedRow();
-    const bool hasRow = row >= 0 && row < (int) st.effects.size();
-    removeButton.setEnabled (idle && hasRow && st.effects[(size_t) row].listed);
-    usage.setText (hasRow ? usageText (st.effects[(size_t) row].id, true) : juce::String ("Select an effect to see which patches use it."),
-                   juce::dontSendNotification);
-    const int rrow = removedList.getSelectedRow();
-    putBackButton.setEnabled (idle && st.filesKnown && rrow >= 0 && rrow < (int) removed.size());
+    const auto sel = selectedInstalled();
+    bool allListed = ! sel.empty();
+    int blocks = 0, used = 0;
+    for (auto& e : sel)
+    {
+        allListed = allListed && e.listed;
+        blocks += PedalFiles::blocksFor (e.size);
+        used += st.patchesUsing (e.id).empty() ? 0 : 1;
+    }
+    removeButton.setEnabled (idle && allListed);
+    removeButton.setButtonText (sel.size() > 1 ? "Remove " + juce::String ((int) sel.size()) + " from pedal" : juce::String ("Remove from pedal"));
+    juce::String hint = "Select an effect to see which patches use it. Cmd-click or Shift-click selects several.";
+    if (sel.size() == 1)
+        hint = usageText (sel[0].id, true);
+    else if (sel.size() > 1)
+        hint = juce::String ((int) sel.size()) + " selected, " + juce::String (blocks) + " blocks. "
+               + (used == 0 ? juce::String ("None is used in a patch.")
+                            : juce::String (used) + (used == 1 ? " is" : " are") + " used in patches.");
+    usage.setText (hint, juce::dontSendNotification);
+    const auto rsel = selectedRemoved();
+    putBackButton.setEnabled (idle && st.filesKnown && ! rsel.empty());
+    putBackButton.setButtonText (rsel.size() > 1 ? "Put " + juce::String ((int) rsel.size()) + " back on pedal" : juce::String ("Put back on pedal"));
     installButton.setEnabled (idle && available.getSelectedRow() >= 0);
     for (auto* b : { &rescan, &backup, &addZdl, &addNam, &addCab })
         b->setEnabled (idle);
@@ -284,36 +299,73 @@ juce::String LibraryPage::usageText (uint32_t effectId, bool longForm) const
     return "Used in " + names.joinIntoString (", ");
 }
 
+std::vector<InstalledEffect> LibraryPage::selectedInstalled() const
+{
+    std::vector<InstalledEffect> out;
+    const auto rows = installed.getSelectedRows();
+    for (int i = 0; i < rows.size(); ++i)
+        if (rows[i] >= 0 && rows[i] < (int) last.effects.size())
+            out.push_back (last.effects[(size_t) rows[i]]);
+    return out;
+}
+
+std::vector<RemovedEffect> LibraryPage::selectedRemoved() const
+{
+    std::vector<RemovedEffect> out;
+    const auto rows = removedList.getSelectedRows();
+    for (int i = 0; i < rows.size(); ++i)
+        if (rows[i] >= 0 && rows[i] < (int) removed.size())
+            out.push_back (removed[(size_t) rows[i]]);
+    return out;
+}
+
 void LibraryPage::putBackSelected()
 {
-    const int row = removedList.getSelectedRow();
-    if (row < 0 || row >= (int) removed.size())
-        return;
-    const auto r = removed[(size_t) row];
-    withBackupCheck ([this, f = r.file] { pedal.putBack (f); });
+    juce::Array<juce::File> files;
+    for (auto& r : selectedRemoved())
+        files.add (r.file);
+    if (! files.isEmpty())
+        withBackupCheck ([this, files] { pedal.putBack (files); });
 }
 
 void LibraryPage::removeSelected()
 {
-    const int row = installed.getSelectedRow();
-    if (row < 0 || row >= (int) last.effects.size())
+    const auto sel = selectedInstalled();
+    if (sel.empty())
         return;
-    const auto e = last.effects[(size_t) row];
-    const auto info = pedal.effects().find (e.id);
-    const auto shown = info ? info->name : e.file;
-    auto options = juce::MessageBoxOptions::makeOptionsOkCancel (
-        juce::MessageBoxIconType::QuestionIcon, "Remove " + shown + "?",
-        [&] {
-            const auto patches = last.patchesUsing (e.id);
-            juce::String usedBy = patches.empty() ? juce::String()
-                                                  : usageText (e.id, true) + ".\n\nThose patches will show an empty slot until you put it back; "
-                                                                             "don't save them in the meantime, or the empty slot stays.\n\n";
-            return usedBy + "A copy of " + e.file + " stays on this computer: it appears under Removed, where Put back installs it again.";
-        }(),
-        "Remove", "Cancel", this);
-    juce::AlertWindow::showAsync (options, [this, file = e.file] (int r) {
+    juce::StringArray fileNames, names, usedNames;
+    int blocks = 0;
+    for (auto& e : sel)
+    {
+        const auto info = pedal.effects().find (e.id);
+        const auto shown = info ? info->name : e.file;
+        fileNames.add (e.file);
+        names.add (shown);
+        blocks += PedalFiles::blocksFor (e.size);
+        if (! last.patchesUsing (e.id).empty())
+            usedNames.add (shown + ": " + usageText (e.id, true).fromFirstOccurrenceOf ("Used in ", false, false));
+    }
+    const auto title = sel.size() == 1 ? "Remove " + names[0] + "?" : "Remove " + juce::String ((int) sel.size()) + " effects?";
+    juce::String body;
+    if (sel.size() > 1)
+    {
+        auto shownList = names;
+        if (shownList.size() > 12)
+        {
+            shownList.removeRange (12, shownList.size());
+            shownList.add ("and " + juce::String (names.size() - 12) + " more");
+        }
+        body << shownList.joinIntoString (", ") << ".\n\n";
+    }
+    body << "This frees " << blocks << " blocks.\n\n";
+    if (! usedNames.isEmpty())
+        body << "Used in patches:\n" << usedNames.joinIntoString ("\n")
+             << "\n\nThose patches will show an empty slot until you put the effect back; don't save them in the meantime, or the empty slot stays.\n\n";
+    body << "A copy stays on this computer: it appears under Removed, where Put back installs it again.";
+    auto options = juce::MessageBoxOptions::makeOptionsOkCancel (juce::MessageBoxIconType::QuestionIcon, title, body, "Remove", "Cancel", this);
+    juce::AlertWindow::showAsync (options, [this, fileNames] (int r) {
         if (r == 1)
-            withBackupCheck ([this, file] { pedal.removeEffect (file); });
+            withBackupCheck ([this, fileNames] { pedal.removeEffects (fileNames); });
     });
 }
 

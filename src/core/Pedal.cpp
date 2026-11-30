@@ -458,6 +458,12 @@ void Pedal::setEffect (int slot, uint32_t effectId)
         f[0] = effectId != 0 ? 1 : 0;
         for (size_t k = 0; k < numKnobs; ++k)
             f[k + 2] = (e && k < e->knobs.size()) ? (uint32_t) e->knobs[k].def : 0;
+        // NAM captures and cabs ship with Mix at 0, where the model does not run at all:
+        // start them fully on, so choosing one is heard at once.
+        if (e && (e->namSlot > 0 || e->cabSlot > 0))
+            for (size_t k = 0; k < e->knobs.size() && k < numKnobs; ++k)
+                if (e->knobs[k].name.equalsIgnoreCase ("Mix"))
+                    f[k + 2] = (uint32_t) e->knobs[k].max;
     });
     changed();
     if (raw.empty())
@@ -726,44 +732,71 @@ void Pedal::doInstall (const juce::String& fileNameIn, const Bytes& data, const 
     report (name + " is installed. Switch the pedal off and on (it loads effects only when it starts), then choose it in a slot.");
 }
 
-void Pedal::removeEffect (const juce::String& fileName)
+void Pedal::removeEffect (const juce::String& fileName) { removeEffects (juce::StringArray (fileName)); }
+
+void Pedal::removeEffects (const juce::StringArray& fileNames)
 {
-    post ("Removing " + fileName, [this, fileName] { doRemove (fileName); });
+    if (fileNames.isEmpty())
+        return;
+    post (fileNames.size() == 1 ? "Removing " + fileNames[0] : "Removing " + juce::String (fileNames.size()) + " effects",
+          [this, fileNames] { doRemove (fileNames); });
 }
 
-void Pedal::doRemove (const juce::String& fileName)
+void Pedal::doRemove (const juce::StringArray& fileNames)
 {
     if (! state().filesKnown)
         doScan (true);
     const auto st = state();
-    const InstalledEffect* f = nullptr;
-    for (auto& e : st.effects)
-        if (e.file.equalsIgnoreCase (fileName))
-            f = &e;
-    if (f == nullptr)
-        throw PedalError (fileName.toStdString() + " is not on the pedal.");
-    if (! f->listed)
-        throw PedalError (fileName.toStdString() + " is not in the pedal's effect list (the pedal may need it itself); not removed.");
+    std::vector<InstalledEffect> chosen;
+    for (auto& name : fileNames)
+    {
+        auto it = std::find_if (st.effects.begin(), st.effects.end(), [&] (auto& e) { return e.file.equalsIgnoreCase (name); });
+        if (it == st.effects.end())
+            throw PedalError (name.toStdString() + " is not on the pedal. Nothing was removed.");
+        if (! it->listed)
+            throw PedalError (name.toStdString() + " is not in the pedal's effect list (the pedal may need it itself). Nothing was removed.");
+        chosen.push_back (*it);
+    }
 
     auto list = keepList();
-    const auto updated = PedalFiles::listWithout (list, f->file);
+    auto updated = list;
+    for (auto& f : chosen)
+        updated = PedalFiles::listWithout (updated, f.file);
     if (PedalFiles::records (updated).empty())
-        throw PedalError ("That would leave the pedal with no effects at all.");
+        throw PedalError ("That would leave the pedal with no effects at all. Nothing was removed.");
 
-    // Keep the file, so it can go back on later.
-    const auto content = files.read (f->file);
+    // Keep every file first, so each one can go back on later.
     const auto dir = backupDir().getChildFile ("Removed effects");
     dir.createDirectory();
-    dir.getChildFile (f->file).replaceWithData (content.data(), content.size());
+    for (size_t i = 0; i < chosen.size(); ++i)
+    {
+        setBusy ("Keeping a copy of " + chosen[i].file, (float) i / (float) chosen.size());
+        const auto content = files.read (chosen[i].file);
+        if (content.size() != chosen[i].size)
+            throw PedalError ("Could not read " + chosen[i].file.toStdString() + " whole. Nothing was removed.");
+        dir.getChildFile (chosen[i].file).replaceWithData (content.data(), content.size());
+    }
 
+    // The list first (the pedal then no longer loads them), then the files.
     files.write (PedalFiles::effectList, updated);
-    files.remove (f->file);
+    for (size_t i = 0; i < chosen.size(); ++i)
+    {
+        setBusy ("Removing " + chosen[i].file, (float) i / (float) chosen.size());
+        files.remove (chosen[i].file);
+    }
     {
         std::lock_guard<std::mutex> g (stateLock);
         s.restartNeeded = true;
     }
     doScan (true);
-    report (f->file + " removed (a copy is in Backups/Removed effects). Switch the pedal off and on.");
+    report ((chosen.size() == 1 ? chosen[0].file + " removed" : juce::String ((int) chosen.size()) + " effects removed")
+            + " (kept on this computer, under Removed). Switch the pedal off and on.");
+}
+
+void Pedal::putBack (const juce::Array<juce::File>& zdls)
+{
+    for (auto& f : zdls)
+        putBack (f);
 }
 
 void Pedal::downloadFile (const juce::String& fileName, const juce::File& dest)
