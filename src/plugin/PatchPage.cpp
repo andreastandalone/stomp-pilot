@@ -63,10 +63,11 @@ SlotCard::SlotCard (Pedal& p, int s) : pedal (p), slot (s)
     effectButton.onClick = [this] { chooseEffect(); };
     addAndMakeVisible (effectButton);
 
-    left.setTooltip ("Swaps this effect with the one before it.");
-    right.setTooltip ("Swaps this effect with the one after it.");
-    left.onClick = [this] { pedal.moveSlot (slot, slot - 1); };
-    right.onClick = [this] { pedal.moveSlot (slot, slot + 1); };
+    // Slots are laid out as on the pedal's screen: 6 on the left, 1 on the right.
+    left.setTooltip ("Swaps this effect with the one on its left.");
+    right.setTooltip ("Swaps this effect with the one on its right.");
+    left.onClick = [this] { pedal.moveSlot (slot, slot + 1); };
+    right.onClick = [this] { pedal.moveSlot (slot, slot - 1); };
     addAndMakeVisible (left);
     addAndMakeVisible (right);
 
@@ -96,8 +97,8 @@ void SlotCard::refresh (const PedalState& st, const std::vector<uint32_t>& c)
     onButton.setToggleState (on, juce::dontSendNotification);
     onButton.setButtonText (on ? "ON" : "OFF");
     onButton.setEnabled (st.hasPatch && id != 0);
-    left.setEnabled (st.hasPatch && slot > 0);
-    right.setEnabled (st.hasPatch && slot < numSlots - 1);
+    left.setEnabled (st.hasPatch && slot < numSlots - 1);
+    right.setEnabled (st.hasPatch && slot > 0);
 
     const auto e = pedal.effects().find (id);
     for (int k = 0; k < numKnobs; ++k)
@@ -231,8 +232,11 @@ PatchPage::PatchPage (Pedal& p) : pedal (p)
     readNames.onClick = [this] { pedal.readAllNames(); };
     reload.setTooltip ("Reads the patch from the pedal again, dropping changes you have not saved.");
     reload.onClick = [this] { pedal.reloadPatch(); };
+    lineSel.setTooltip ("Puts the Line Selector in slot 1 (the other effects move up one slot). "
+                        "On the pedal, its footswitch then turns every effect after it on and off at once.");
+    lineSel.onClick = [this] { pedal.startWithLineSelector(); };
     dsp.setTooltip ("Shows how much of the pedal's processing power this patch uses. Above 100% the pedal refuses the patch.");
-    for (auto* c : std::initializer_list<juce::Component*> { &prev, &next, &patchButton, &name, &save, &readNames, &reload, &dsp })
+    for (auto* c : std::initializer_list<juce::Component*> { &prev, &next, &patchButton, &name, &save, &readNames, &reload, &lineSel, &dsp })
         addAndMakeVisible (c);
     for (int s = 0; s < numSlots; ++s)
     {
@@ -246,7 +250,7 @@ void PatchPage::refresh (const PedalState& st)
     last = st;
     choices = selectableEffects (st, pedal.effects());
     const bool ready = st.connected && st.hasPatch;
-    for (auto* c : std::initializer_list<juce::Component*> { &prev, &next, &patchButton, &name, &save, &reload })
+    for (auto* c : std::initializer_list<juce::Component*> { &prev, &next, &patchButton, &name, &save, &reload, &lineSel })
         c->setEnabled (ready);
     readNames.setEnabled (st.connected);
     patchButton.setButtonText (st.program >= 0 ? juce::String (st.program + 1).paddedLeft ('0', 2) + "   "
@@ -305,10 +309,12 @@ void PatchPage::resized()
     readNames.setBounds (bar.removeFromRight (120));
     bar.removeFromRight (8);
     reload.setBounds (bar.removeFromRight (80));
+    bar.removeFromRight (8);
+    lineSel.setBounds (bar.removeFromRight (140));
 
     r.removeFromTop (12);
     const int gap = 8, w = (r.getWidth() - gap * (numSlots - 1)) / numSlots;
     for (int s = 0; s < numSlots; ++s)
-        slots[(size_t) s]->setBounds (r.getX() + s * (w + gap), r.getY(), w, r.getHeight());
+        slots[(size_t) s]->setBounds (r.getX() + (numSlots - 1 - s) * (w + gap), r.getY(), w, r.getHeight()); // as on the pedal
 }
 } // namespace pilot::ui

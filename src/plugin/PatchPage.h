@@ -60,7 +60,7 @@ private:
 
     Pedal& pedal;
     juce::TextButton prev { "<" }, next { ">" }, patchButton, save { "Save to pedal" }, readNames { "Read all names" },
-        reload { "Reload" };
+        reload { "Reload" }, lineSel { "Line Selector in 1" };
     juce::TextEditor name;
     DspMeter dsp;
     std::array<std::unique_ptr<SlotCard>, numSlots> slots;

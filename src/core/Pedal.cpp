@@ -454,6 +454,7 @@ void Pedal::setEffect (int slot, uint32_t effectId)
     const auto e = db.find (effectId);
     auto raw = editPatch (stateLock, s, [&] (Patch& p) {
         auto& f = p.fx[(size_t) slot];
+        p.curfx = slot + 1; // the pedal's screen goes to this slot
         f[1] = effectId;
         f[0] = effectId != 0 ? 1 : 0;
         for (size_t k = 0; k < numKnobs; ++k)
@@ -475,6 +476,57 @@ void Pedal::setEffect (int slot, uint32_t effectId)
         juce::Thread::sleep (120);
         if (readPatch() && state().patch.effectId (slot) != effectId)
             report ("The pedal did not take that effect (not installed, or the patch is over the DSP limit).", true);
+    });
+}
+
+void Pedal::startWithLineSelector()
+{
+    const auto st = state();
+    if (! st.hasPatch)
+        return;
+    const auto lineSel = patchEffectId (8, 2);
+    if (st.patch.effectId (0) == lineSel)
+    {
+        report ("Slot 1 already has the Line Selector.");
+        return;
+    }
+    if (st.filesKnown && std::none_of (st.effects.begin(), st.effects.end(), [&] (auto& e) { return e.id == lineSel; }))
+    {
+        report ("The Line Selector (LINESEL.ZDL) is not on the pedal: put it back on the Effects page first.", true);
+        return;
+    }
+    int freeSlot = -1;
+    for (int sl = 0; sl < numSlots && freeSlot < 0; ++sl)
+        if (st.patch.effectId (sl) == 0)
+            freeSlot = sl;
+    if (freeSlot < 0)
+    {
+        report ("All six slots are full: empty one first, then the Line Selector goes in slot 1 and the others move up.", true);
+        return;
+    }
+    const auto info = db.find (lineSel);
+    auto raw = editPatch (stateLock, s, [&] (Patch& p) {
+        // Everything below the first free slot moves up one place; slot 1 gets the Line Selector.
+        for (int sl = freeSlot; sl > 0; --sl)
+            p.fx[(size_t) sl] = p.fx[(size_t) sl - 1];
+        auto& f = p.fx[0];
+        f.fill (0);
+        f[0] = 1;
+        f[1] = lineSel;
+        for (size_t k = 0; info && k < info->knobs.size() && k < numKnobs; ++k)
+            f[k + 2] = (uint32_t) info->knobs[k].def;
+        p.curfx = 1;
+    });
+    changed();
+    if (raw.empty())
+        return;
+    post ("Adding the Line Selector", [this, raw] {
+        sendBuffer (raw);
+        juce::Thread::sleep (60);
+        sendBuffer (raw);
+        juce::Thread::sleep (120);
+        if (readPatch())
+            report ("Line Selector in slot 1: its footswitch now turns everything after it on and off. Save to pedal keeps it.");
     });
 }
 

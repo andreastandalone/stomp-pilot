@@ -92,6 +92,9 @@ public:
     void setKnob (int slot, int knob, int value);
     void setEffect (int slot, uint32_t effectId);
     void moveSlot (int from, int to);
+    // Puts the Line Selector in slot 1 (moving the effects up one slot), so the pedal's
+    // footswitch on it turns all the following effects on and off at once.
+    void startWithLineSelector();
     void rename (const juce::String& name);
     void store();                       // saves the edited patch into its memory on the pedal
     void writePatch (const Bytes& raw); // puts a whole patch (e.g. from a DAW project) in the edit buffer
