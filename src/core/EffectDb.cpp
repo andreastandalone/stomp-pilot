@@ -112,6 +112,7 @@ EffectInfo fromVar (const juce::var& v, bool stock)
     e.name = v["name"].toString();
     e.category = v["category"].toString();
     e.credit = v["credit"].toString();
+    e.about = v["about"].toString();
     e.cost = (float) (double) v["cost"];
     e.namSlot = v["namSlot"];
     e.cabSlot = v["cabSlot"];
@@ -165,6 +166,67 @@ juce::Result EffectDb::loadCommunityDb (const juce::File& json)
     return juce::Result::ok();
 }
 
+void EffectDb::loadDescriptions (const juce::File& effectsMd)
+{
+    // EFFECTS.md sections, as the pedal's own categories.
+    const std::map<juce::String, juce::String> family {
+        { "Delays and loopers", "Delay" }, { "Reverbs", "Reverb" }, { "Pitch, modulation and texture", "Modulation" },
+        { "Drive and lo-fi", "Drive" }, { "Filters, resonators and voices", "Filter" }, { "Live screens", "SFX" } };
+    // The Matujuice pack is one section; sorted here by what each effect does.
+    const std::map<juce::String, juce::String> matujuice {
+        { "wavefold", "Drive" }, { "dualshft", "Modulation" }, { "choral", "Modulation" }, { "eugate", "Dynamics" },
+        { "dubsiren", "SFX" }, { "sgnl", "Drive" }, { "scrub", "Delay" }, { "griddly", "Delay" }, { "synceq", "Filter" },
+        { "breather", "Dynamics" }, { "dirtbox", "Drive" }, { "sweep", "Modulation" } };
+    auto key = [] (const juce::String& n) { return n.retainCharacters ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789").toLowerCase(); };
+
+    struct Found { juce::String category, about; };
+    std::map<juce::String, Found> found;
+    juce::StringArray lines;
+    lines.addLines (effectsMd.loadFileAsString());
+    juce::String section;
+    for (int i = 0; i < lines.size(); ++i)
+    {
+        const auto line = lines[i].trim();
+        if (line.startsWith ("## "))
+            section = line.substring (3).trim();
+        else if (line.startsWith ("### "))
+        {
+            auto name = line.substring (4).trim();
+            if (name.startsWith ("["))
+                name = name.fromFirstOccurrenceOf ("[", false, false).upToFirstOccurrenceOf ("]", false, false);
+            juce::String about;
+            for (int j = i + 1; j < lines.size() && about.isEmpty(); ++j)
+            {
+                const auto t = lines[j].trim();
+                if (t.startsWith ("#"))
+                    break;
+                if (t.isNotEmpty() && ! t.startsWith ("<"))
+                    about = t;
+            }
+            const auto k = key (name);
+            juce::String category;
+            if (auto it = family.find (section); it != family.end())
+                category = it->second;
+            else if (auto m = matujuice.find (k); m != matujuice.end())
+                category = m->second;
+            found[k] = { category, about };
+        }
+    }
+
+    std::unique_lock<std::shared_mutex> g (lock);
+    for (auto& [id, e] : byId)
+    {
+        if (e.stock || e.namSlot > 0 || e.cabSlot > 0)
+            continue;
+        if (auto it = found.find (key (e.name)); it != found.end())
+        {
+            if (it->second.category.isNotEmpty())
+                e.category = it->second.category;
+            e.about = it->second.about;
+        }
+    }
+}
+
 void EffectDb::add (const EffectInfo& e)
 {
     std::unique_lock<std::shared_mutex> g (lock);
@@ -198,6 +260,7 @@ juce::var EffectDb::toVar (const std::vector<uint32_t>& ids) const
             o->setProperty ("fxid", e->fxid);
             o->setProperty ("name", e->name);
             o->setProperty ("category", e->category);
+            o->setProperty ("about", e->about);
             o->setProperty ("cost", e->cost);
             o->setProperty ("stock", e->stock);
             o->setProperty ("namSlot", e->namSlot);

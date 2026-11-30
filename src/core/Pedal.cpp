@@ -26,6 +26,7 @@ Pedal::Pedal (juce::File data, juce::File toolkit)
     dataDir.createDirectory();
     db.loadCommunityDb (toolkitDir.getChildFile ("tools/effects_db.json"));
     loadCaches();
+    db.loadDescriptions (toolkitDir.getChildFile ("EFFECTS.md"));
     link.onUnsolicited = [this] (const Bytes& m) { onMidi (m); };
     startThread();
 

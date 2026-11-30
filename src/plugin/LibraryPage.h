@@ -47,7 +47,7 @@ private:
     std::unique_ptr<RemovedModel> removedModel;
     std::unique_ptr<CommunityModel> communityModel;
     juce::ListBox installed, removedList, available;
-    juce::Label usage;
+    juce::Label usage, about;
     juce::TextButton removeButton { "Remove from pedal" }, rescan { "Read again" }, backup { "Back up pedal" },
         addZdl { "Effect file (.ZDL)" }, addNam { "NAM capture (.nam)" }, addCab { "Cabinet IR (.wav)" },
         installButton { "Install on pedal" }, openBackups { "Open backups" }, putBackButton { "Put back on pedal" };

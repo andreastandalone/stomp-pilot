@@ -21,6 +21,7 @@ struct EffectInfo
     uint32_t id = 0; // as stored in a patch
     int gid = 0, fxid = 0;
     juce::String name, category, credit;
+    juce::String about; // what it does, in a sentence (community effects)
     std::vector<KnobInfo> knobs;
     float cost = 0.0f; // declared DSP cost; the pedal refuses a patch above about 228
     bool stock = false;
@@ -53,6 +54,9 @@ public:
     // effects_db.json from the community toolkit.
     juce::Result loadCommunityDb (const juce::File& json);
     void add (const EffectInfo& e);
+    // The community effects all sit in the pedal's Delay group, whatever they do. EFFECTS.md
+    // says what each one is: take the kind of effect and its description from there.
+    void loadDescriptions (const juce::File& effectsMd);
     // A copy: the pedal's thread adds effects while the interface reads them.
     std::optional<EffectInfo> find (uint32_t id) const;
     size_t size() const;

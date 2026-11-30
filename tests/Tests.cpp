@@ -112,6 +112,21 @@ int main()
         check (db.size() > 500, "with stock, custom and generated slots (" + std::to_string (db.size()) + ")");
         const auto nam20 = db.find (patchEffectId (namFxid (20), 8));
         check (nam20 && nam20->namSlot == 20 && nam20->knobs.size() == 7, "generated NAM slot 20");
+        db.loadDescriptions (toolkit.getChildFile ("EFFECTS.md"));
+        const auto chimera = db.find (patchEffectId (418, 8));
+        check (chimera && chimera->category == "Filter" && chimera->about.containsIgnoreCase ("talkbox"), "Chimera is a Filter, with its description");
+        {
+            const auto index = juce::JSON::parse (toolkit.getChildFile ("dist/index.json"));
+            int described = 0, total = 0;
+            if (auto* list = index["effects"].getArray())
+                for (auto& v : *list)
+                    if (auto e = db.find (patchEffectId ((int) v["fxid"], (int) v["gid"])))
+                    {
+                        ++total;
+                        described += e->about.isNotEmpty() ? 1 : 0;
+                    }
+            check (total > 40 && described == total, "every community effect has a description (" + std::to_string (described) + " of " + std::to_string (total) + ")");
+        }
         check (namSlotOf (namFxid (5)) == 5 && namSlotOf (namFxid (150)) == 150 && cabSlotOf (cabFxid (40)) == 40, "slot <-> effect number");
     }
 

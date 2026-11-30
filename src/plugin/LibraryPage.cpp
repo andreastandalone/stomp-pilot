@@ -54,7 +54,9 @@ struct LibraryPage::InstalledModel : juce::ListBoxModel
     {
         if (row < 0 || row >= getNumRows()) return {};
         const auto& e = page.last.effects[(size_t) row];
-        return e.file + ", " + juce::String (e.size) + " bytes, version " + e.version + (e.listed ? "" : " (not in the effect list)");
+        const auto info = page.pedal.effects().find (e.id);
+        return (info && info->about.isNotEmpty() ? info->about + "\n" : juce::String()) + e.file + ", " + juce::String (e.size)
+               + " bytes, version " + e.version + (e.listed ? "" : " (not in the effect list)");
     }
     LibraryPage& page;
 };
@@ -99,7 +101,9 @@ struct LibraryPage::CommunityModel : juce::ListBoxModel
     {
         if (row < 0 || row >= getNumRows()) return {};
         const auto& c = page.community[(size_t) row];
-        return c.file + (c.credit.isNotEmpty() ? ", " + c.credit : juce::String());
+        const auto info = page.pedal.effects().find (c.id);
+        return (info && info->about.isNotEmpty() ? info->about + "\n" : juce::String()) + c.file
+               + (c.credit.isNotEmpty() ? ", " + c.credit : juce::String());
     }
     LibraryPage& page;
 };
@@ -131,6 +135,10 @@ LibraryPage::LibraryPage (Pedal& p) : pedal (p)
     usage.setColour (juce::Label::textColourId, colours::label);
     usage.setJustificationType (juce::Justification::centredLeft);
     usage.setMinimumHorizontalScale (1.0f);
+    about.setFont (textFont (12.0f));
+    about.setColour (juce::Label::textColourId, colours::label);
+    about.setJustificationType (juce::Justification::centredLeft);
+    about.setMinimumHorizontalScale (1.0f);
     rescan.setTooltip ("Reads the list of effects on the pedal again.");
     rescan.onClick = [this] { pedal.scanEffects(); };
     backup.setTooltip ("Copies every file and all 50 patches from the pedal to your computer. Do this before installing or removing effects.");
@@ -149,7 +157,7 @@ LibraryPage::LibraryPage (Pedal& p) : pedal (p)
     shortName.setTextToShowWhenEmpty ("name on the pedal", colours::dim);
     shortName.setInputRestrictions (8, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_");
     eco.setTooltip ("Builds the NAM capture with the lighter engine: a bit less detail, more room for other effects.");
-    for (auto* c : std::initializer_list<juce::Component*> { &removeButton, &putBackButton, &usage, &rescan, &backup, &openBackups, &addZdl, &addNam, &addCab,
+    for (auto* c : std::initializer_list<juce::Component*> { &removeButton, &putBackButton, &usage, &about, &rescan, &backup, &openBackups, &addZdl, &addNam, &addCab,
                                                               &installButton, &shortName, &eco })
         addAndMakeVisible (c);
     loadCommunityIndex();
@@ -227,6 +235,11 @@ void LibraryPage::refresh (const PedalState& st)
     putBackButton.setEnabled (idle && st.filesKnown && ! rsel.empty());
     putBackButton.setButtonText (rsel.size() > 1 ? "Put " + juce::String ((int) rsel.size()) + " back on pedal" : juce::String ("Put back on pedal"));
     installButton.setEnabled (idle && available.getSelectedRow() >= 0);
+    {
+        const int c = available.getSelectedRow();
+        const auto info = c >= 0 && c < (int) community.size() ? pedal.effects().find (community[(size_t) c].id) : std::nullopt;
+        about.setText (info ? info->about : juce::String ("Select an effect to see what it does."), juce::dontSendNotification);
+    }
     for (auto* b : { &rescan, &backup, &addZdl, &addNam, &addCab })
         b->setEnabled (idle);
     repaint();
@@ -503,7 +516,10 @@ void LibraryPage::resized()
     communityArea = r;
     {
         auto c = communityArea.reduced (10).withTrimmedTop (24);
-        installButton.setBounds (c.removeFromBottom (30).removeFromRight (150));
+        auto bottom = c.removeFromBottom (30);
+        installButton.setBounds (bottom.removeFromRight (150));
+        bottom.removeFromRight (10);
+        about.setBounds (bottom);
         c.removeFromBottom (8);
         available.setBounds (c);
     }
