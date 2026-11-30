@@ -61,6 +61,8 @@ SlotCard::SlotCard (Pedal& p, int s) : pedal (p), slot (s)
 
     effectButton.setTooltip ("Chooses the effect in this slot. The list shows the effects installed on the pedal.");
     effectButton.onClick = [this] { chooseEffect(); };
+    effectButton.addMouseListener (this, false); // dragging the name moves the effect
+    setTooltip ("Drag this effect onto another slot to move it there.");
     addAndMakeVisible (effectButton);
 
     // Slots are laid out as on the pedal's screen: 6 on the left, 1 on the right.
@@ -153,6 +155,40 @@ void SlotCard::chooseEffect()
         else if (r >= 2 && (size_t) (r - 2) < choices.size())
             pedal.setEffect (slot, choices[(size_t) (r - 2)]);
     });
+}
+
+void SlotCard::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! hasPatch || shownId == 0 || e.getDistanceFromDragStart() < 8)
+        return;
+    if (auto* container = juce::DragAndDropContainer::findParentDragContainerFor (this); container != nullptr && ! container->isDragAndDropActive())
+    {
+        auto image = createComponentSnapshot (getLocalBounds()).convertedToFormat (juce::Image::ARGB);
+        image.multiplyAllAlphas (0.7f);
+        container->startDragging (juce::var (slot), this, juce::ScaledImage (image), true);
+    }
+}
+
+bool SlotCard::isInterestedInDragSource (const SourceDetails& d)
+{
+    return d.description.isInt() && (int) d.description != slot && dynamic_cast<SlotCard*> (d.sourceComponent.get()) != nullptr;
+}
+
+void SlotCard::itemDropped (const SourceDetails& d)
+{
+    dropHover = false;
+    repaint();
+    pedal.moveSlot ((int) d.description, slot);
+}
+
+void SlotCard::paintOverChildren (juce::Graphics& g)
+{
+    if (! dropHover)
+        return;
+    g.setColour (colours::accent.withAlpha (0.12f));
+    g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (1.0f), 8.0f);
+    g.setColour (colours::accent);
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (1.5f), 8.0f, 2.0f);
 }
 
 void SlotCard::paint (juce::Graphics& g)

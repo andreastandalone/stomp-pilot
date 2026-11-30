@@ -6,13 +6,21 @@
 namespace pilot::ui
 {
 // One effect slot: on/off, effect type, up to 9 knobs.
-class SlotCard : public juce::Component
+class SlotCard : public juce::Component, public juce::DragAndDropTarget, public juce::SettableTooltipClient
 {
 public:
     SlotCard (Pedal& pedal, int slot);
     void refresh (const PedalState& st, const std::vector<uint32_t>& choices);
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
+
+    // Drag an effect (by its card or its name) onto another slot to move it there.
+    void mouseDrag (const juce::MouseEvent&) override;
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDragEnter (const SourceDetails&) override { dropHover = true; repaint(); }
+    void itemDragExit (const SourceDetails&) override { dropHover = false; repaint(); }
+    void itemDropped (const SourceDetails&) override;
 
 private:
     struct Knob : juce::Component
@@ -33,6 +41,7 @@ private:
     uint32_t shownId = 0;
     bool on = false, hasPatch = false;
     bool refreshing = false;
+    bool dropHover = false;
 };
 
 class DspMeter : public juce::Component, public juce::SettableTooltipClient
@@ -47,7 +56,7 @@ private:
 };
 
 // The current patch: choose it, rename it, save it, and edit its six slots.
-class PatchPage : public juce::Component
+class PatchPage : public juce::Component, public juce::DragAndDropContainer
 {
 public:
     explicit PatchPage (Pedal& pedal);

@@ -535,7 +535,14 @@ void Pedal::moveSlot (int from, int to)
 {
     if (from == to || from < 0 || to < 0 || from >= numSlots || to >= numSlots)
         return;
-    auto raw = editPatch (stateLock, s, [&] (Patch& p) { std::swap (p.fx[(size_t) from], p.fx[(size_t) to]); });
+    // The effect goes to `to`; the ones in between move one place towards `from`.
+    auto raw = editPatch (stateLock, s, [&] (Patch& p) {
+        const auto moved = p.fx[(size_t) from];
+        for (int sl = from; sl != to; sl += (to > from ? 1 : -1))
+            p.fx[(size_t) sl] = p.fx[(size_t) (sl + (to > from ? 1 : -1))];
+        p.fx[(size_t) to] = moved;
+        p.curfx = to + 1;
+    });
     changed();
     if (! raw.empty())
         post ("Moving the effect", [this, raw] {

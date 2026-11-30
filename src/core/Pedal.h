@@ -91,7 +91,7 @@ public:
     void setSlotOn (int slot, bool on);
     void setKnob (int slot, int knob, int value);
     void setEffect (int slot, uint32_t effectId);
-    void moveSlot (int from, int to);
+    void moveSlot (int from, int to); // moves an effect; the ones in between shift by one
     // Puts the Line Selector in slot 1 (moving the effects up one slot), so the pedal's
     // footswitch on it turns all the following effects on and off at once.
     void startWithLineSelector();
