@@ -128,20 +128,25 @@ void SlotCard::chooseEffect()
     menu.addItem (1, "Empty", true, shownId == 0);
     std::map<juce::String, juce::PopupMenu> byCategory;
     std::vector<juce::String> order;
+    // Your own NAM captures and cabinets get their own menus, first; the pedal files them under
+    // Delay, where they are hard to find.
+    order = { "NAM captures", "Cabinets" };
     for (size_t i = 0; i < choices.size(); ++i)
         if (const auto e = pedal.effects().find (choices[i]))
         {
-            if (byCategory.count (e->category) == 0)
-                order.push_back (e->category);
+            const auto category = e->namSlot > 0 ? juce::String ("NAM captures") : e->cabSlot > 0 ? juce::String ("Cabinets") : e->category;
+            if (byCategory.count (category) == 0 && std::find (order.begin(), order.end(), category) == order.end())
+                order.push_back (category);
             auto label = e->name;
             if (e->cost > 0)
                 label << "   " << juce::String (juce::roundToInt (e->cost / dspBudget * 100)) << "%";
-            byCategory[e->category].addItem ((int) i + 2, label, true, choices[i] == shownId);
+            byCategory[category].addItem ((int) i + 2, label, true, choices[i] == shownId);
         }
     if (choices.empty())
         menu.addItem (-1, "Read the pedal's effects first (Effects page)", false);
     for (auto& c : order)
-        menu.addSubMenu (c, byCategory[c]);
+        if (byCategory.count (c) > 0)
+            menu.addSubMenu (c, byCategory[c]);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (effectButton), [this] (int r) {
         if (r == 1)
             pedal.setEffect (slot, 0);
