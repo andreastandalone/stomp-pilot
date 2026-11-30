@@ -28,6 +28,20 @@ Pedal::Pedal (juce::File data, juce::File toolkit)
     loadCaches();
     link.onUnsolicited = [this] (const Bytes& m) { onMidi (m); };
     startThread();
+
+    // Switching the pedal off removes its USB port; switching it on brings it back. Follow that
+    // at once, so a power cycle after installing effects is noticed.
+    if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+        deviceWatch = std::make_unique<juce::MidiDeviceListConnection> (juce::MidiDeviceListConnection::make ([this] {
+            bool present = false;
+            for (auto& d : juce::MidiInput::getAvailableDevices())
+                present = present || d.name.containsIgnoreCase ("ZOOM MS");
+            const auto st = state();
+            if (! present && st.connected)
+                disconnect();
+            else if (present && ! st.connected && st.busy.isEmpty())
+                connect();
+        }));
 }
 
 Pedal::~Pedal()
@@ -140,6 +154,7 @@ void Pedal::disconnect()
         if (link.isOpen())
             link.sendCommand ({ 0x51 });
         link.close();
+        lostPedal = true;
         std::lock_guard<std::mutex> g (stateLock);
         s.connected = false;
         s.hasPatch = false;
@@ -176,6 +191,14 @@ void Pedal::doConnect()
         s.portName = link.portName();
         s.firmware = fw;
         s.program = pc ? (*pc)[1] : 0;
+        if (lostPedal && s.restartNeeded)
+        {
+            // It was switched off and on: it has loaded the changed effects.
+            s.restartNeeded = false;
+            s.ready = s.installedSinceRestart;
+            s.installedSinceRestart.clear();
+        }
+        lostPedal = false;
     }
     report ("Connected, firmware " + fw + (fw == "2.10" ? "" : " (tested only on 2.10)"));
     readPatch();
@@ -697,9 +720,10 @@ void Pedal::doInstall (const juce::String& fileNameIn, const Bytes& data, const 
     {
         std::lock_guard<std::mutex> g (stateLock);
         s.restartNeeded = true;
+        s.installedSinceRestart.push_back (header->id());
     }
     doScan (true);
-    report (name + " installed and checked. Switch the pedal off and on to use it.");
+    report (name + " is installed. Switch the pedal off and on (it loads effects only when it starts), then choose it in a slot.");
 }
 
 void Pedal::removeEffect (const juce::String& fileName)
@@ -827,6 +851,48 @@ void Pedal::backupAll()
         saveCaches();
         report ("Backup saved: " + juce::String (list.size()) + " files and 50 patches in " + dir.getFullPathName());
     });
+}
+
+int Pedal::firstFreeSlot() const
+{
+    const auto st = state();
+    if (! st.hasPatch)
+        return -1;
+    for (int sl = 0; sl < numSlots; ++sl)
+        if (st.patch.effectId (sl) == 0)
+            return sl;
+    return -1;
+}
+
+void Pedal::useReadyEffect (uint32_t effectId)
+{
+    const int sl = firstFreeSlot();
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        s.ready.erase (std::remove (s.ready.begin(), s.ready.end(), effectId), s.ready.end());
+    }
+    changed();
+    if (sl >= 0)
+        setEffect (sl, effectId);
+}
+
+void Pedal::showNoticeForSnapshot (uint32_t effectId, bool restarted)
+{
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        s.restartNeeded = ! restarted;
+        (restarted ? s.ready : s.installedSinceRestart).assign (1, effectId);
+    }
+    changed();
+}
+
+void Pedal::dismissReady()
+{
+    {
+        std::lock_guard<std::mutex> g (stateLock);
+        s.ready.clear();
+    }
+    changed();
 }
 
 //==============================================================================

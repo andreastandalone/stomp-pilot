@@ -1,4 +1,4 @@
-// StompPilotSnapshot out.png [page=patch|effects] [pixels=2] [live=1]
+// StompPilotSnapshot out.png [page=patch|effects] [pixels=2] [live=1] [notice=restart|ready]
 // Renders the editor to a PNG without a DAW. With live=1 it connects to the pedal first.
 #include "plugin/PluginEditor.h"
 #include <iostream>
@@ -87,6 +87,7 @@ int main (int argc, char** argv)
     juce::String page = "patch";
     float pixels = 1.0f;
     bool live = false, selftest = false;
+    juce::String notice; // restart | ready: show the notice bar as after installing an effect
     for (int i = 2; i < argc; ++i)
     {
         const juce::String a (argv[i]);
@@ -94,6 +95,7 @@ int main (int argc, char** argv)
         if (a.startsWith ("pixels=")) pixels = a.fromFirstOccurrenceOf ("=", false, false).getFloatValue();
         if (a.startsWith ("live=")) live = a.endsWith ("1");
         if (a.startsWith ("selftest=")) selftest = live = a.endsWith ("1");
+        if (a.startsWith ("notice=")) notice = a.fromFirstOccurrenceOf ("=", false, false);
     }
 
     StompPilotProcessor processor;
@@ -105,6 +107,8 @@ int main (int argc, char** argv)
     }
     if (selftest)
         return runSelfTest (processor);
+    if (notice.isNotEmpty())
+        processor.getPedal().showNoticeForSnapshot (pilot::patchEffectId (900, 8), notice == "ready");
     std::unique_ptr<StompPilotEditor> editor (dynamic_cast<StompPilotEditor*> (processor.createEditor()));
     editor->showPage (page == "effects" ? 1 : 0);
     juce::MessageManager::getInstance()->runDispatchLoopUntil (200);

@@ -362,12 +362,6 @@ void LibraryPage::paint (juce::Graphics& g)
     g.fillRoundedRectangle (bar, 3.0f);
     g.setColour (freeBlocks < 8 ? colours::warning : colours::accent);
     g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * juce::jlimit (0.0f, 1.0f, (float) last.usedBlocks / (float) PedalFiles::totalBlocks)), 3.0f);
-    if (last.restartNeeded)
-    {
-        g.setColour (colours::warning);
-        g.setFont (textFont (12.5f, true));
-        g.drawText ("Switch the pedal off and on to load the changed effects.", s, juce::Justification::centredLeft);
-    }
 
     drawPanel (g, installedArea.toFloat(), "On the pedal (" + juce::String ((int) last.effects.size()) + ")");
     drawPanel (g, removedArea.toFloat(), "Removed, kept on this computer (" + juce::String ((int) removed.size()) + ")");

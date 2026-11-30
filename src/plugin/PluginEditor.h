@@ -33,6 +33,7 @@ private:
     void timerCallback() override;
     void paintContent (juce::Graphics&);
     void layoutContent();
+    juce::String noticeText() const;
 
     StompPilotProcessor& owner;
     pilot::Pedal& pedal;
@@ -42,6 +43,9 @@ private:
     pilot::ui::LibraryPage libraryPage;
     juce::TextButton patchTab { "Patch" }, effectsTab { "Effects" }, connectButton { "Connect" };
     juce::ToggleButton recall { "Recall with project" };
+    juce::TextButton useButton, notNowButton { "Not now" };
+    juce::Rectangle<int> noticeArea;
+    bool noticeShown = false;
     juce::TooltipWindow tooltips { this, 600 };
     pilot::PedalState last;
     int page = 0;

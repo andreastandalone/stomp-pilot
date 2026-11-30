@@ -46,6 +46,8 @@ struct PedalState
     int usedBlocks = 0, fileCount = 0;
     std::optional<uint32_t> freeBytes;
     bool restartNeeded = false; // effects were installed or removed: power-cycle the pedal
+    std::vector<uint32_t> installedSinceRestart; // waiting for the power cycle
+    std::vector<uint32_t> ready;  // installed, and the pedal has restarted since: offer to use them
 };
 
 // An effect file kept on this computer (removed with the plugin, or in a full backup) that is
@@ -108,6 +110,12 @@ public:
     void putBack (const juce::File& zdl);
     void downloadFile (const juce::String& fileName, const juce::File& dest);
 
+    // Puts a newly installed effect in the first empty slot of the current patch (-1: none free).
+    int firstFreeSlot() const;
+    void useReadyEffect (uint32_t effectId);
+    void dismissReady();
+    void showNoticeForSnapshot (uint32_t effectId, bool restarted); // snapshot tool only
+
     bool isBusy() const;
     bool isIdle();   // no job queued or running
 
@@ -159,6 +167,8 @@ private:
     int pendingProgram = -1;
 
     std::map<juce::String, ZdlHeader> headerCache; // "NAME:size" -> header
+    bool lostPedal = false; // the USB port went away (switched off) since the last connection
+    std::unique_ptr<juce::MidiDeviceListConnection> deviceWatch;
     juce::ListenerList<Listener> listeners;
 };
 } // namespace pilot

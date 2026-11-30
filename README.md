@@ -27,8 +27,9 @@ A Creative Sum Labs project. Not affiliated with or endorsed by Zoom.
   Zoom's own effects fill 683 of them).
 - Install effect files (`.ZDL`): drag them onto the page or pick them. The community effects
   bundled from [ZoomMultistompZDL](https://github.com/themanro/ZoomMultistompZDL) install with one click.
-- **NAM captures** (`.nam`, A2 Lite, 44.1 or 48 kHz) and **cabinet IRs** (`.wav`): converted and
-  installed in one step.
+- **NAM captures** (`.nam`) and **cabinet IRs** (`.wav`): converted and installed in one step.
+  The pedal runs only "A2 Lite" NAM captures (a small WaveNet, 3 channels, 44.1 or 48 kHz);
+  full-size captures are refused with the reason.
 - Each effect shows how many patches use it (select it to see which), so you know what is safe
   to remove when you need room for NAM captures.
 - Remove effects you don't use to make room. They stay on your computer under **Removed**, with
@@ -37,7 +38,8 @@ A Creative Sum Labs project. Not affiliated with or endorsed by Zoom.
 - Full backup of the pedal: every file and all 50 patches.
 
 After installing or removing effects, switch the pedal off and on: it reads its effect list only
-at boot.
+at boot. The plugin notices the restart and offers to put the new effect in the first empty slot
+of the current patch.
 
 ## Using it in a DAW
 

@@ -11,6 +11,14 @@ StompPilotEditor::StompPilotEditor (StompPilotProcessor& p)
     addAndMakeVisible (content);
     for (auto* c : std::initializer_list<juce::Component*> { &patchPage, &libraryPage, &patchTab, &effectsTab, &connectButton, &recall })
         content.addAndMakeVisible (c);
+    content.addChildComponent (useButton);
+    content.addChildComponent (notNowButton);
+    useButton.onClick = [this] {
+        if (! last.ready.empty())
+            pedal.useReadyEffect (last.ready.front());
+        showPage (0);
+    };
+    notNowButton.onClick = [this] { pedal.dismissReady(); };
 
     patchTab.setRadioGroupId (1);
     effectsTab.setRadioGroupId (1);
@@ -59,6 +67,21 @@ void StompPilotEditor::pedalChanged()
     libraryPage.refresh (last);
     connectButton.setVisible (! last.connected);
     connectButton.setEnabled (last.busy.isEmpty());
+
+    // The notice bar: power-cycle reminder, then the offer to use what was installed.
+    const bool offer = last.connected && ! last.ready.empty();
+    const int freeSlot = offer ? pedal.firstFreeSlot() : -1;
+    useButton.setVisible (offer && freeSlot >= 0);
+    useButton.setButtonText ("Put it in slot " + juce::String (freeSlot + 1));
+    useButton.setEnabled (last.busy.isEmpty());
+    notNowButton.setVisible (offer);
+    notNowButton.setButtonText (freeSlot >= 0 ? "Not now" : "OK");
+    const bool show = offer || last.restartNeeded;
+    if (show != noticeShown)
+    {
+        noticeShown = show;
+        layoutContent();
+    }
     content.repaint();
 }
 
@@ -112,6 +135,25 @@ void StompPilotEditor::paintContent (juce::Graphics& g)
         text = last.connected ? juce::String (juce::CharPointer_UTF8 ("Connected  \xc2\xb7  firmware ")) + last.firmware : juce::String ("Pedal not connected");
     g.drawText (text, status.withTrimmedRight (18), juce::Justification::centredRight);
 
+    // Notice bar.
+    if (! noticeArea.isEmpty())
+    {
+        const bool offer = last.connected && ! last.ready.empty();
+        const auto tint = offer ? colours::accent : colours::warning;
+        g.setColour (tint.withAlpha (0.13f));
+        g.fillRoundedRectangle (noticeArea.toFloat(), 8.0f);
+        g.setColour (tint.withAlpha (0.6f));
+        g.drawRoundedRectangle (noticeArea.toFloat().reduced (0.5f), 8.0f, 1.0f);
+        g.setColour (colours::text);
+        g.setFont (textFont (13.0f, true));
+        auto t = noticeArea.reduced (14, 0);
+        if (useButton.isVisible())
+            t.setRight (useButton.getX() - 10);
+        else if (notNowButton.isVisible())
+            t.setRight (notNowButton.getX() - 10);
+        g.drawText (noticeText(), t, juce::Justification::centredLeft, true);
+    }
+
     // Footer: the last message.
     auto footer = bounds.withTop (bounds.getBottom() - 30).reduced (20, 0);
     g.setColour (colours::separator);
@@ -121,10 +163,39 @@ void StompPilotEditor::paintContent (juce::Graphics& g)
     g.drawText (last.message, footer.withTrimmedRight (200), juce::Justification::centredLeft);
 }
 
+juce::String StompPilotEditor::noticeText() const
+{
+    auto nameOf = [this] (uint32_t id) {
+        const auto e = pedal.effects().find (id);
+        return e ? e->name : juce::String ("The new effect");
+    };
+    if (last.connected && ! last.ready.empty())
+        return "The pedal has restarted: " + nameOf (last.ready.front()) + " is ready to use."
+               + (pedal.firstFreeSlot() >= 0 ? juce::String() : juce::String (" This patch has no empty slot: choose it in a slot's menu."));
+    if (last.restartNeeded)
+    {
+        juce::StringArray names;
+        for (auto id : last.installedSinceRestart)
+            names.addIfNotAlreadyThere (nameOf (id));
+        return "Switch the pedal off and on: it loads effects only when it starts."
+               + (names.isEmpty() ? juce::String() : " Then " + names.joinIntoString (", ") + " can go in a slot.");
+    }
+    return {};
+}
+
 void StompPilotEditor::layoutContent()
 {
     auto r = content.getLocalBounds();
     auto header = r.removeFromTop (60);
+    noticeArea = {};
+    if (noticeShown)
+    {
+        noticeArea = r.removeFromTop (44).reduced (20, 4);
+        auto b = noticeArea.reduced (8, 5);
+        notNowButton.setBounds (b.removeFromRight (90));
+        b.removeFromRight (8);
+        useButton.setBounds (b.removeFromRight (150));
+    }
     auto tabs = header.withSizeKeepingCentre (220, 30).translated (-40, 0);
     patchTab.setBounds (tabs.removeFromLeft (105));
     tabs.removeFromLeft (10);

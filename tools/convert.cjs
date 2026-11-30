@@ -11,6 +11,21 @@
 const fs = require('fs');
 const path = require('path');
 
+// A plain-words reason when the capture is a full-size NAM model, which the pedal cannot run.
+function tooHeavy(model) {
+  if (!model || typeof model !== 'object') return 'This file is not a NAM capture.';
+  if (model.architecture === 'SlimmableContainer') return null; // may hold an A2 Lite model; the loader checks
+  if (model.architecture !== 'WaveNet')
+    return 'This capture uses the ' + model.architecture + ' architecture. The pedal can only run "A2 Lite" NAM captures (a small WaveNet).';
+  const layers = (model.config && model.config.layers) || [];
+  const channels = layers.map(l => l.channels).join(' + ');
+  if (layers.length !== 1 || layers[0].channels !== 3)
+    return 'This is a full-size NAM capture (WaveNet, ' + channels + ' channels), too heavy for the pedal: it can only run '
+         + '"A2 Lite" captures (3 channels, about 1,900 weights instead of ' + ((model.weights || []).length || 'many') + '). '
+         + 'Look for the A2 Lite version of this capture.';
+  return null;
+}
+
 async function main() {
   const [kind, input, slotText, name, toolkit, out, variant] = process.argv.slice(2);
   const tools = path.join(toolkit, 'tools');
@@ -22,7 +37,14 @@ async function main() {
     const NAMLoader = require(path.join(tools, 'nam_loader.js'));
     const dir = path.join(tools, variant === 'eco' ? 'nam_template_eco' : 'nam_template');
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'multi.json'), 'utf8'));
-    const model = JSON.parse(fs.readFileSync(input, 'utf8'));
+    let model;
+    try { model = JSON.parse(fs.readFileSync(input, 'utf8')); }
+    catch (e) { throw new Error('This file is not a NAM capture (it is not valid JSON).'); }
+    // Captures from before NAM 0.5.2 have no sample_rate: NAM trained them all at 48 kHz.
+    if (model && typeof model === 'object' && model.sample_rate === undefined)
+      model.sample_rate = 48000;
+    const why = tooHeavy(model);
+    if (why) throw new Error(why);
     NAMLoader.selectModel(model);
     const meta = SlotIdentity.slotMeta(manifest, slot);
     const template = fs.readFileSync(path.join(dir, meta.file));
