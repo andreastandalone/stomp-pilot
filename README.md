@@ -7,6 +7,10 @@ the pedal can run.
 
 A Creative Sum Labs project. Not affiliated with or endorsed by Zoom.
 
+> **Status: beta.** Source only, macOS only so far (built and used on an Intel Mac with Ableton
+> Live, firmware 2.10, one pedal). No prebuilt downloads yet: build it yourself (see Building).
+> Windows is not built or tested. Back up your pedal before installing or removing effects.
+
 ![Patch page](docs/patch-page.png)
 ![Effects page](docs/effects-page.png)
 
@@ -14,8 +18,14 @@ A Creative Sum Labs project. Not affiliated with or endorsed by Zoom.
 
 **Patch page**
 - Choose any of the 50 patches, rename it, save it into the pedal's memory.
-- Six slots: switch each effect on or off, choose its effect from the ones installed on the pedal,
-  turn its knobs. Knob names and ranges come from the effect files themselves.
+- Six slots, laid out as on the pedal's screen (slot 6 on the left, slot 1 on the right): switch
+  each effect on or off, choose its effect from the ones installed on the pedal, turn its knobs.
+  Knob names and ranges come from the effect files themselves. Your NAM captures and cabinets
+  have their own menus; the community effects are listed by what they do.
+- Drag an effect onto another slot to move it there. Choosing or moving an effect brings the
+  pedal's screen to that slot.
+- **Line Selector in 1** puts Zoom's Line Selector first, so its footswitch turns everything
+  after it on and off. Only when you press it.
 - DSP meter: how much of the pedal's processing the patch uses.
 - Every knob, every on/off switch and the patch number are plugin parameters: automate them,
   map them to a controller.
@@ -28,11 +38,13 @@ A Creative Sum Labs project. Not affiliated with or endorsed by Zoom.
 - Install effect files (`.ZDL`): drag them onto the page or pick them. The community effects
   bundled from [ZoomMultistompZDL](https://github.com/themanro/ZoomMultistompZDL) install with one click.
 - **NAM captures** (`.nam`) and **cabinet IRs** (`.wav`): converted and installed in one step.
-  The pedal runs only "A2 Lite" NAM captures (a small WaveNet, 3 channels, 44.1 or 48 kHz);
-  full-size captures are refused with the reason.
+  The pedal runs only "A2 Lite" NAM models (a small WaveNet, 3 channels, 44.1 or 48 kHz). Every
+  A2 capture on [TONE3000](https://www.tone3000.com/) holds one, and the plugin picks it; older
+  (A1, full-size) captures are refused with the reason. Prefer amp-only captures plus a
+  cabinet IR. One capture per patch: it uses about 85% of the pedal's DSP.
 - Each effect shows how many patches use it (select it to see which), so you know what is safe
   to remove when you need room for NAM captures.
-- Remove effects you don't use to make room. They stay on your computer under **Removed**, with
+- Remove effects you don't use to make room (Cmd-click or Shift-click to select several). They stay on your computer under **Removed**, with
   the effects of your full backups, and **Put back** installs them again in their old place in
   the pedal's effect list. Patches that used them work again.
 - Full backup of the pedal: every file and all 50 patches.
@@ -109,4 +121,8 @@ See `docs/` of [ZoomMultistompZDL](https://github.com/themanro/ZoomMultistompZDL
 
 ## License
 
-MIT (see `LICENSE`). Third-party code and data: `THIRD_PARTY.md`.
+The code in this repository is MIT (see `LICENSE`). Third-party code and data: `THIRD_PARTY.md`.
+
+It is built with [JUCE](https://juce.com), which is not part of this repository and has its own
+licence (AGPLv3, or a commercial JUCE licence). Anyone who distributes binaries of Stomp Pilot
+must comply with JUCE's terms.
